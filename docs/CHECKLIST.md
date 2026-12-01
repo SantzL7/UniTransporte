@@ -1,0 +1,113 @@
+# Checklist de funcionalidades — UniTransporte
+
+Baseado nos requisitos e critérios de aceite do projeto. Legenda: `[x]` implementado e coberto por teste ou conferido no app; `[ ]` pendente.
+
+## 1. Autenticação e contas
+
+- [x] Login por e-mail e senha, com mensagem de erro genérica
+- [x] Navegação própria para cada perfil (estudante, motorista, administrador)
+- [x] Cadastro público cria apenas estudante com status pendente
+- [x] Cadastro com nome, e-mail, telefone, faculdade e senha
+- [x] Envio dos comprovantes: identidade, matrícula e residência (até 2 MB cada)
+- [x] Conta pendente ou rejeitada entra para acompanhar o status
+- [x] Titular vê o motivo da rejeição
+- [x] Titular corrige o cadastro e reenvia (rejeitado → pendente)
+- [x] Motoristas criados apenas pelo administrador
+- [x] Primeiro administrador vem do seed, com procedimento documentado
+- [x] Senhas com salt e hash
+- [x] Contas de demonstração só em build de debug
+- [ ] Recuperação de senha
+- [ ] Autenticação real (Firebase Auth ou equivalente)
+
+## 2. Estudante
+
+- [x] Início com viagens elegíveis da faculdade vinculada, de hoje em diante
+- [x] Bloqueio das viagens enquanto a conta não estiver aprovada
+- [x] Confirmar e cancelar ida e volta de forma independente
+- [x] Reconfirmar depois de cancelar, dentro do prazo
+- [x] Prazo exibido em America/Bahia e botões desativados fora da janela
+- [x] Detalhe da viagem com rota, pontos, horários, ônibus e contato do motorista
+- [x] Avisos para o perfil e a faculdade
+- [x] Perfil com atualização de contato
+- [x] Histórico de confirmações e presença, com o nome da rota
+
+## 3. Motorista
+
+- [x] Perfil com contato
+- [x] Viagens atribuídas, com rota e horários
+- [x] Destaque para a volta e para passageiros sem conferência
+- [x] Lista de confirmados por trecho
+- [x] Abrir a chamada e marcar presença ou falta
+- [x] Fechar a chamada só sem pendentes (a viagem passa a concluída)
+- [x] Acesso restrito às viagens atribuídas
+- [x] Avisos para motoristas
+
+## 4. Administrador
+
+- [x] Painel com pendências e indicadores
+- [x] Fila de aprovação com dados e documentos do estudante
+- [x] Aprovar, ou rejeitar com motivo, com decisão por documento
+- [x] Registro de autor e horário da decisão
+- [x] Gestão de faculdades, ônibus, motoristas, rotas, pontos e viagens
+- [x] Ida e volta configuradas como viagens independentes
+- [x] Cancelar viagem com motivo, preservando o histórico
+- [x] Publicar e editar avisos por público e faculdade
+- [x] Consulta de confirmação e frequência por viagem
+- [x] Correção de presença após o fechamento, com motivo
+- [x] Auditoria das ações administrativas
+- [x] Desativação em vez de exclusão
+- [ ] Exportar relatório de frequência (CSV ou PDF)
+- [ ] Filtros e busca nas listas longas (usuários, viagens, auditoria)
+
+## 5. Regras de negócio no backend
+
+- [x] Validação de autenticação, perfil, status da conta, vínculo e prazo em toda operação
+- [x] Hora do servidor como fonte de verdade; o instante exato do limite já fecha a janela
+- [x] Uma confirmação e uma presença por estudante e viagem
+- [x] Operações repetidas e concorrentes não duplicam registros
+- [x] Confirmação (intenção) e presença (chamada) com estados separados
+- [x] Cancelar ou faltar na ida não afeta a volta
+- [x] Viagem cancelada bloqueia confirmação, cancelamento e chamada
+- [x] Documentos privados, acessíveis só ao titular e ao administrador
+- [x] Leituras sobre outra pessoa exigem quem pede e verificam o vínculo
+- [x] Pelo menos duas faculdades fictícias com rotas separadas
+
+## 6. Interface
+
+- [x] Português do Brasil e Material 3
+- [x] Estados de carregamento, erro, lista vazia e sucesso
+- [x] Status com texto e ícone, além de cor
+- [x] Erros do backend exibidos em SnackBar
+- [ ] Revisão de acessibilidade (leitor de tela, contraste, tamanho de fonte)
+- [ ] Ajuste final às telas do protótipo, se houver
+
+## 7. Dados, contrato e persistência
+
+- [x] Contrato de entidades, estados, operações e erros (`docs/CONTRATO.md`)
+- [x] Persistência local com SharedPreferences
+- [x] Conteúdo dos documentos fora do estado principal
+- [x] Versão do formato e migração
+- [x] Dados fictícios reproduzíveis, com opção de reset (`RESET_DEMO`)
+- [ ] Backend remoto (Firebase Functions, Firestore e Storage) com regras de segurança
+- [ ] Firebase Emulator Suite para execução local
+- [ ] Tratamento de falha de conectividade (`unavailable`) com backend remoto
+
+## 8. Qualidade e entrega
+
+- [x] `dart format`, `flutter analyze` sem avisos, `flutter test` com 42 testes
+- [x] Testes dos critérios de aceite no backend
+- [x] Testes de widget para login e navegação de cada perfil
+- [x] README com instalação, execução, contas e roteiro de demonstração
+- [x] Demonstração completa no navegador
+- [x] Testes de widget para confirmação, chamada e aprovação
+- [ ] Execução no emulador ou aparelho Android
+- [x] Repositório Git, convenção de commits documentada e CI (GitHub Actions)
+- [ ] Publicar o repositório num remoto (GitHub) para o CI rodar
+- [ ] Build de release para Android (assinatura e ícone)
+
+## 9. Futuro, fora do MVP
+
+- [ ] GPS em tempo real do ônibus
+- [ ] Notificações push (prazo encerrando, aviso novo, cadastro aprovado)
+- [ ] QR Code no embarque
+- [ ] Pagamento

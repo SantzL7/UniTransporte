@@ -1,0 +1,377 @@
+import 'package:material_ui/material_ui.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../data/controller.dart';
+import '../data/models.dart';
+import 'auth.dart';
+import 'widgets.dart';
+
+class NoticesView extends ConsumerWidget {
+  const NoticesView({super.key});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final controller = ref.watch(appControllerProvider);
+    final user = controller.currentUser;
+    if (user == null) return const SizedBox.shrink();
+    final backend = controller.backend;
+    final notices = backend.noticesFor(user);
+    final authorName = backend.noticeAuthorNames(user);
+
+    return ScrollBody(
+      children: [
+        const PageHeader(
+          title: 'Avisos',
+          subtitle: 'Comunicados oficiais do transporte universitário',
+        ),
+        if (notices.isEmpty)
+          const EmptyState(
+            icon: Icons.campaign_outlined,
+            title: 'Nenhum aviso publicado',
+            message:
+                'Quando a administração publicar comunicados, eles '
+                'aparecerão aqui.',
+          )
+        else
+          ...notices.map(
+            (notice) => Padding(
+              padding: const EdgeInsets.only(bottom: 10),
+              child: NoticeCard(
+                notice: notice,
+                authorName: authorName[notice.authorId],
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+}
+
+class ProfileView extends ConsumerWidget {
+  const ProfileView({super.key});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final controller = ref.watch(appControllerProvider);
+    final user = controller.currentUser;
+    if (user == null) return const SizedBox.shrink();
+    final backend = controller.backend;
+    final college = backend.ownCollege(user.id);
+    final driver = backend.ownDriverProfile(user.id);
+
+    return ScrollBody(
+      children: [
+        PageHeader(
+          title: 'Perfil',
+          subtitle: 'Seus dados de acesso e vínculo operacional',
+        ),
+        SectionCard(
+          child: Row(
+            children: [
+              CircleAvatar(
+                radius: 28,
+                backgroundColor: Theme.of(context).colorScheme.primaryContainer,
+                child: Text(
+                  _initials(user.name),
+                  style: TextStyle(
+                    fontWeight: FontWeight.w800,
+                    color: Theme.of(context).colorScheme.onPrimaryContainer,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      user.name,
+                      style: Theme.of(context).textTheme.titleMedium
+                          ?.copyWith(fontWeight: FontWeight.w700),
+                    ),
+                    Text(
+                      user.email,
+                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                        color: Theme.of(context).colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: [
+                        StatusChip(label: user.role.label),
+                        StatusChip(
+                          label: user.status.label,
+                          icon: iconForAccount(user.status),
+                          tone: toneForAccount(user.status),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 12),
+        SectionCard(
+          title: 'Dados da conta',
+          trailing: TextButton.icon(
+            onPressed: () => _editContact(context, ref, user),
+            icon: const Icon(Icons.edit_outlined, size: 18),
+            label: const Text('Editar'),
+          ),
+          child: Column(
+            children: [
+              InfoLine(
+                icon: Icons.phone_outlined,
+                label: 'Telefone',
+                value: user.phone,
+              ),
+              if (college != null)
+                InfoLine(
+                  icon: Icons.school_outlined,
+                  label: 'Faculdade',
+                  value: '${college.name} · ${college.city}',
+                ),
+              if (driver != null)
+                InfoLine(
+                  icon: Icons.badge_outlined,
+                  label: 'CNH / vínculo',
+                  value:
+                      '${driver.license} · ${driver.active ? "ativo" : "inativo"}',
+                ),
+              InfoLine(
+                icon: Icons.calendar_today_outlined,
+                label: 'Conta criada em',
+                value: _date(controller, user.createdAtUtc),
+              ),
+            ],
+          ),
+        ),
+        if (user.role == UserRole.student) ...[
+          const SizedBox(height: 12),
+          _StudentDocumentsCard(user: user),
+        ],
+        const SizedBox(height: 12),
+        SectionCard(
+          title: 'Privacidade e acesso',
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const InfoLine(
+                icon: Icons.lock_outline,
+                label: 'Documentos',
+                value:
+                    'Armazenados em área privada. Somente o titular e a equipe '
+                    'de revisão acessam.',
+              ),
+              const InfoLine(
+                icon: Icons.verified_user_outlined,
+                label: 'Permissões',
+                value:
+                    'Validadas no backend local a cada operação, não apenas na '
+                    'interface.',
+              ),
+              const SizedBox(height: 12),
+              OutlinedButton.icon(
+                onPressed: () async {
+                  final confirmed = await confirmAction(
+                    context,
+                    title: 'Sair da conta',
+                    message: 'Deseja encerrar a sessão neste dispositivo?',
+                    confirmLabel: 'Sair',
+                    destructive: true,
+                  );
+                  if (confirmed) {
+                    ref.read(appControllerProvider.notifier).signOut();
+                  }
+                },
+                icon: const Icon(Icons.logout),
+                label: const Text('Sair da conta'),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 12),
+        SectionCard(
+          title: 'Sobre o UniTransporte',
+          child: Text(
+            'Versão 1.0.0 · Flutter + Riverpod + go_router · backend local '
+            'com contrato documentado em docs/CONTRATO.md. Dados fictícios de '
+            'demonstração, sem informações pessoais reais.',
+            style: Theme.of(context).textTheme.bodySmall?.copyWith(
+              color: Theme.of(context).colorScheme.onSurfaceVariant,
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Future<void> _editContact(
+    BuildContext context,
+    WidgetRef ref,
+    UserAccount user,
+  ) async {
+    final saved = await showDialog<bool>(
+      context: context,
+      builder: (context) => _ContactDialog(user: user),
+    );
+    if (saved == true && context.mounted) {
+      showSuccessSnack(context, 'Dados de contato atualizados.');
+    }
+  }
+}
+
+class _StudentDocumentsCard extends ConsumerWidget {
+  const _StudentDocumentsCard({required this.user});
+
+  final UserAccount user;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final backend = ref.watch(backendProvider);
+    final documents = backend.documentsFor(
+      requesterId: user.id,
+      studentId: user.id,
+    );
+    return SectionCard(
+      title: 'Documentos enviados',
+      subtitle: 'Visíveis apenas para você e para a revisão administrativa',
+      trailing: user.status == AccountStatus.approved
+          ? null
+          : TextButton(
+              onPressed: () => Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                  builder: (_) => SignupScreen(editingStudentId: user.id),
+                ),
+              ),
+              child: const Text('Corrigir'),
+            ),
+      child: Column(
+        children: documents
+            .map(
+              (doc) => InfoLine(
+                icon: doc.status == DocumentStatus.approved
+                    ? Icons.verified_outlined
+                    : doc.status == DocumentStatus.rejected
+                    ? Icons.error_outline
+                    : Icons.schedule_outlined,
+                label: doc.type.label,
+                valueWidget: Text(
+                  '${doc.status.name == "approved"
+                      ? "Aprovado"
+                      : doc.status.name == "rejected"
+                      ? "Rejeitado"
+                      : "Em análise"}'
+                  ' · ${doc.fileName}',
+                  style: Theme.of(context).textTheme.bodySmall
+                      ?.copyWith(fontWeight: FontWeight.w600),
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+            )
+            .toList(),
+      ),
+    );
+  }
+}
+
+class _ContactDialog extends ConsumerStatefulWidget {
+  const _ContactDialog({required this.user});
+
+  final UserAccount user;
+
+  @override
+  ConsumerState<_ContactDialog> createState() => _ContactDialogState();
+}
+
+class _ContactDialogState extends ConsumerState<_ContactDialog> {
+  final _formKey = GlobalKey<FormState>();
+  late final TextEditingController _name = TextEditingController(
+    text: widget.user.name,
+  );
+  late final TextEditingController _phone = TextEditingController(
+    text: widget.user.phone,
+  );
+
+  @override
+  void dispose() {
+    _name.dispose();
+    _phone.dispose();
+    super.dispose();
+  }
+
+  void _save() {
+    if (!_formKey.currentState!.validate()) return;
+    final controller = ref.read(appControllerProvider.notifier);
+    try {
+      controller.mutate(
+        () => controller.backend.updateContact(
+          userId: widget.user.id,
+          name: _name.text,
+          phone: _phone.text,
+        ),
+      );
+      Navigator.pop(context, true);
+    } on Object catch (error) {
+      showErrorSnack(context, error);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('Editar contato'),
+      content: Form(
+        key: _formKey,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TextFormField(
+              controller: _name,
+              textCapitalization: TextCapitalization.words,
+              decoration: const InputDecoration(labelText: 'Nome completo'),
+              validator: (value) => (value?.trim().length ?? 0) < 3
+                  ? 'Informe o nome completo.'
+                  : null,
+            ),
+            const SizedBox(height: 12),
+            TextFormField(
+              controller: _phone,
+              keyboardType: TextInputType.phone,
+              decoration: const InputDecoration(labelText: 'Telefone com DDD'),
+              validator: (value) =>
+                  (value ?? '').replaceAll(RegExp(r'\D'), '').length < 10
+                  ? 'Informe um telefone com DDD.'
+                  : null,
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context, false),
+          child: const Text('Cancelar'),
+        ),
+        FilledButton(onPressed: _save, child: const Text('Salvar')),
+      ],
+    );
+  }
+}
+
+String _initials(String name) {
+  final parts = name.trim().split(RegExp(r'\s+'));
+  if (parts.isEmpty) return '?';
+  if (parts.length == 1) return parts.first.characters.first.toUpperCase();
+  return '${parts.first.characters.first}${parts.last.characters.first}'
+      .toUpperCase();
+}
+
+String _date(AppController controller, DateTime utc) {
+  final local = utc.toUtc().subtract(const Duration(hours: 3));
+  return '${local.day.toString().padLeft(2, '0')}/'
+      '${local.month.toString().padLeft(2, '0')}/${local.year}';
+}

@@ -1,0 +1,285 @@
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:intl/date_symbol_data_local.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:unitransporte/app.dart';
+import 'package:unitransporte/data/backend.dart';
+import 'package:unitransporte/data/controller.dart';
+import 'package:unitransporte/data/models.dart';
+import 'package:unitransporte/data/seed.dart';
+import 'package:unitransporte/data/store.dart';
+
+final _seedAt = DateTime.utc(2026, 12, 1, 10);
+
+/// Monta o app com o seed de [_seedAt]. [later] avança o relógio do backend
+/// em relação ao seed, para simular prazos encerrados.
+Future<LocalBackend> _pumpApp(
+  WidgetTester tester, {
+  Duration later = Duration.zero,
+}) async {
+  await initializeDateFormatting('pt_BR');
+  final backend = LocalBackend(
+    data: buildSeed(_seedAt),
+    store: MemoryStore(),
+    clock: FixedClock(_seedAt.add(later)),
+  );
+  tester.view.physicalSize = const Size(1080, 2340);
+  tester.view.devicePixelRatio = 2.6;
+  addTearDown(tester.view.reset);
+  await tester.pumpWidget(
+    ProviderScope(
+      overrides: [backendProvider.overrideWithValue(backend)],
+      child: const UniTransporteApp(),
+    ),
+  );
+  await tester.pumpAndSettle();
+  return backend;
+}
+
+Future<void> _tap(WidgetTester tester, Finder finder) async {
+  await tester.ensureVisible(finder);
+  await tester.pumpAndSettle();
+  await tester.tap(finder);
+  await tester.pumpAndSettle();
+}
+
+Future<void> _goTo(WidgetTester tester, String tab) =>
+    _tap(tester, find.widgetWithText(NavigationDestination, tab));
+
+const _admin = 'user-admin';
+const _maria = 'user-maria';
+const _auroraIda = 'trip-aurora-ida-hoje';
+const _auroraVolta = 'trip-aurora-volta-hoje';
+
+bool _confirmed(LocalBackend backend, String tripId) => backend
+    .studentTripStatus(requesterId: _admin, tripId: tripId, studentId: _maria)
+    .isConfirmed;
+
+UserAccount _account(LocalBackend backend, String id) =>
+    backend.adminCatalog(_admin).users.singleWhere((user) => user.id == id);
+
+Future<void> _signIn(WidgetTester tester, String email, String password) async {
+  await tester.enterText(find.widgetWithText(TextFormField, 'E-mail'), email);
+  await tester.enterText(find.widgetWithText(TextFormField, 'Senha'), password);
+  await tester.tap(find.byIcon(Icons.login));
+  await tester.pumpAndSettle();
+}
+
+void main() {
+  testWidgets('tela de login em português', (tester) async {
+    await _pumpApp(tester);
+    expect(find.byIcon(Icons.login), findsOneWidget);
+    expect(find.text('Criar conta de estudante'), findsOneWidget);
+  });
+
+  testWidgets('estudante aprovado entra no início com navegação própria', (
+    tester,
+  ) async {
+    await _pumpApp(tester);
+    await _signIn(tester, 'maria@unitransporte.demo', 'estudante123');
+    expect(find.text('Olá, Maria'), findsOneWidget);
+    expect(find.text('Viagens'), findsWidgets);
+    expect(find.text('Aprovações'), findsNothing);
+  });
+
+  testWidgets('estudante pendente acompanha a análise do cadastro', (
+    tester,
+  ) async {
+    await _pumpApp(tester);
+    await _signIn(tester, 'lucas@unitransporte.demo', 'estudante123');
+    expect(find.text('Acompanhe a análise do seu cadastro'), findsOneWidget);
+  });
+
+  testWidgets('administrador vê a área de aprovações', (tester) async {
+    await _pumpApp(tester);
+    await _signIn(tester, 'admin@unitransporte.demo', 'admin123');
+    expect(find.text('Aprovações'), findsOneWidget);
+    expect(find.text('Gestão'), findsOneWidget);
+  });
+
+  group('Estudante: confirmação por trecho', () {
+    testWidgets('cancela a ida, mantém a volta e reconfirma', (tester) async {
+      final backend = await _pumpApp(tester);
+      await _signIn(tester, 'maria@unitransporte.demo', 'estudante123');
+      await _goTo(tester, 'Viagens');
+
+      await _tap(tester, find.text('Cancelar ida').first);
+      expect(find.text('Cancelar ida?'), findsOneWidget);
+      await _tap(tester, find.text('Cancelar confirmação'));
+
+      expect(
+        find.text('Ida cancelada. Você pode reconfirmar dentro do prazo.'),
+        findsOneWidget,
+      );
+      expect(_confirmed(backend, _auroraIda), isFalse);
+      expect(_confirmed(backend, _auroraVolta), isTrue);
+      expect(find.text('Você confirmou esta volta.'), findsWidgets);
+
+      await _tap(tester, find.text('Confirmar ida').first);
+      expect(find.text('Ida confirmada.'), findsOneWidget);
+      expect(_confirmed(backend, _auroraIda), isTrue);
+    });
+
+    testWidgets('desistir no diálogo não altera a confirmação', (tester) async {
+      final backend = await _pumpApp(tester);
+      await _signIn(tester, 'maria@unitransporte.demo', 'estudante123');
+      await _goTo(tester, 'Viagens');
+
+      await _tap(tester, find.text('Cancelar volta').first);
+      await _tap(tester, find.text('Voltar'));
+      expect(_confirmed(backend, _auroraVolta), isTrue);
+    });
+
+    testWidgets('depois do limite a tela e o backend bloqueiam', (
+      tester,
+    ) async {
+      final backend = await _pumpApp(tester, later: const Duration(hours: 3));
+      await _signIn(tester, 'maria@unitransporte.demo', 'estudante123');
+      await _goTo(tester, 'Viagens');
+
+      expect(
+        find.text(
+          'Prazo encerrado. Alterações só podem ser feitas pela administração.',
+        ),
+        findsWidgets,
+      );
+      expect(
+        () => backend.cancelConfirmation(studentId: _maria, tripId: _auroraIda),
+        throwsA(isA<AppException>()),
+      );
+    });
+  });
+
+  group('Motorista: chamada da volta', () {
+    Future<void> openVoltaRollCall(WidgetTester tester) async {
+      await _signIn(tester, 'motorista@unitransporte.demo', 'motorista123');
+      await _goTo(tester, 'Viagens');
+      await _tap(tester, find.text('Conferir volta').first);
+      await _tap(tester, find.text('Abrir chamada'));
+      await _tap(tester, find.text('Abrir chamada'));
+      expect(find.text('Chamada aberta.'), findsOneWidget);
+    }
+
+    testWidgets('marca presença, encerra e conclui a viagem', (tester) async {
+      final backend = await _pumpApp(tester);
+      await openVoltaRollCall(tester);
+
+      expect(find.text('Maria Souza'), findsOneWidget);
+      expect(find.text('Confirmado · ainda sem conferência'), findsOneWidget);
+      await _tap(tester, find.text('Presente'));
+      expect(find.text('Confirmado · conferido'), findsOneWidget);
+
+      await _tap(tester, find.text('Encerrar chamada'));
+      await _tap(tester, find.text('Encerrar'));
+      expect(find.text('Chamada encerrada.'), findsOneWidget);
+      expect(find.text('Encerrar chamada'), findsNothing);
+
+      final trip = backend
+          .adminCatalog(_admin)
+          .trips
+          .singleWhere((t) => t.id == _auroraVolta);
+      expect(trip.status, TripStatus.completed);
+      expect(
+        backend
+            .studentTripStatus(
+              requesterId: _maria,
+              tripId: _auroraVolta,
+              studentId: _maria,
+            )
+            .attendance
+            ?.status,
+        AttendanceStatus.present,
+      );
+    });
+
+    testWidgets('não encerra com passageiro pendente', (tester) async {
+      final backend = await _pumpApp(tester);
+      await openVoltaRollCall(tester);
+
+      await _tap(tester, find.text('Encerrar chamada'));
+      await _tap(tester, find.text('Encerrar'));
+      expect(
+        find.textContaining('sem conferência antes de encerrar'),
+        findsOneWidget,
+      );
+      expect(find.textContaining('Maria Souza.'), findsOneWidget);
+      expect(
+        backend
+            .tripInfo(requesterId: _admin, tripId: _auroraVolta)
+            .rollCall
+            ?.status,
+        RollCallStatus.open,
+      );
+    });
+  });
+
+  group('Administrador: revisão de cadastro', () {
+    testWidgets('aprova o pendente e registra auditoria', (tester) async {
+      final backend = await _pumpApp(tester);
+      await _signIn(tester, 'admin@unitransporte.demo', 'admin123');
+      await _goTo(tester, 'Aprovações');
+
+      await _tap(tester, find.text('Lucas Ferreira'));
+      expect(find.text('Revisão de cadastro'), findsOneWidget);
+      await _tap(tester, find.widgetWithText(FilledButton, 'Aprovar'));
+      expect(find.text('Aprovar cadastro?'), findsOneWidget);
+      await _tap(
+        tester,
+        find.descendant(
+          of: find.byType(AlertDialog),
+          matching: find.text('Aprovar'),
+        ),
+      );
+
+      expect(find.text('Cadastro aprovado.'), findsOneWidget);
+      final lucas = _account(backend, 'user-lucas');
+      expect(lucas.status, AccountStatus.approved);
+      expect(lucas.reviewedBy, _admin);
+      expect(
+        backend.auditEntries(_admin).any((entry) => entry.entityId == lucas.id),
+        isTrue,
+      );
+    });
+
+    testWidgets('rejeição exige motivo e o titular o vê', (tester) async {
+      final backend = await _pumpApp(tester);
+      await _signIn(tester, 'admin@unitransporte.demo', 'admin123');
+      await _goTo(tester, 'Aprovações');
+
+      await _tap(tester, find.text('Lucas Ferreira'));
+      await _tap(tester, find.text('Rejeitar'));
+      final reasonField = find.widgetWithText(TextField, 'Motivo da rejeição');
+      final submit = find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.text('Rejeitar'),
+      );
+
+      await tester.enterText(reasonField, 'ruim');
+      await _tap(tester, submit);
+      expect(
+        find.text('Descreva o motivo com pelo menos 5 caracteres.'),
+        findsOneWidget,
+      );
+      expect(_account(backend, 'user-lucas').status, AccountStatus.pending);
+
+      const reason = 'Comprovante de residência desatualizado.';
+      await tester.enterText(reasonField, reason);
+      await _tap(tester, submit);
+      expect(find.text('Cadastro rejeitado com motivo.'), findsOneWidget);
+      final lucas = _account(backend, 'user-lucas');
+      expect(lucas.status, AccountStatus.rejected);
+      expect(lucas.rejectionReason, reason);
+    });
+
+    testWidgets('estudante rejeitado vê o motivo', (tester) async {
+      await _pumpApp(tester);
+      await _signIn(tester, 'bia@unitransporte.demo', 'estudante123');
+      expect(
+        find.text(
+          'Motivo: Comprovante de matrícula ilegível. Reenvie o documento.',
+        ),
+        findsOneWidget,
+      );
+    });
+  });
+}

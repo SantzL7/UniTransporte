@@ -1,0 +1,633 @@
+import 'package:file_picker/file_picker.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
+
+import '../data/backend.dart';
+import '../data/controller.dart';
+import '../data/models.dart';
+import '../data/store.dart';
+import 'widgets.dart';
+
+class LoginScreen extends ConsumerStatefulWidget {
+  const LoginScreen({super.key});
+
+  @override
+  ConsumerState<LoginScreen> createState() => _LoginScreenState();
+}
+
+class _LoginScreenState extends ConsumerState<LoginScreen> {
+  final _formKey = GlobalKey<FormState>();
+  final _email = TextEditingController();
+  final _password = TextEditingController();
+  bool _obscure = true;
+  bool _submitting = false;
+
+  @override
+  void dispose() {
+    _email.dispose();
+    _password.dispose();
+    super.dispose();
+  }
+
+  void _submit() {
+    if (!_formKey.currentState!.validate()) return;
+    setState(() => _submitting = true);
+    try {
+      ref
+          .read(appControllerProvider.notifier)
+          .signIn(_email.text.trim(), _password.text);
+    } on Object catch (error) {
+      if (mounted) showErrorSnack(context, error);
+    } finally {
+      if (mounted) setState(() => _submitting = false);
+    }
+  }
+
+  /// Só em builds de desenvolvimento: preenche as credenciais fictícias.
+  void _fillDemo(UserAccount user) {
+    if (!kDebugMode) return;
+    _email.text = user.email;
+    _password.text = switch (user.role) {
+      UserRole.admin => 'admin123',
+      UserRole.driver => 'motorista123',
+      UserRole.student => 'estudante123',
+    };
+    setState(() {});
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final backend = ref.watch(backendProvider);
+    // Vazio em release: o backend só expõe as contas fictícias em debug.
+    final demoAccounts = kDebugMode
+        ? backend.demoAccounts()
+        : const <UserAccount>[];
+    final demoUsers = demoAccounts
+        .where((user) => user.role != UserRole.driver)
+        .toList();
+    final demoDrivers = demoAccounts
+        .where((user) => user.role == UserRole.driver)
+        .take(1);
+
+    return Scaffold(
+      body: SafeArea(
+        child: Center(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(24),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 460),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  const Center(child: AppLogo(size: 76)),
+                  const SizedBox(height: 18),
+                  Text(
+                    'UniTransporte',
+                    textAlign: TextAlign.center,
+                    style: theme.textTheme.headlineMedium?.copyWith(
+                      fontWeight: FontWeight.w800,
+                      color: theme.colorScheme.primary,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    'Transporte universitário Ipirá · Feira de Santana',
+                    textAlign: TextAlign.center,
+                    style: theme.textTheme.bodyMedium?.copyWith(
+                      color: theme.colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                  const SizedBox(height: 28),
+                  Card(
+                    child: Padding(
+                      padding: const EdgeInsets.all(20),
+                      child: Form(
+                        key: _formKey,
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            Text(
+                              'Entrar',
+                              style: theme.textTheme.titleLarge?.copyWith(
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                            const SizedBox(height: 16),
+                            TextFormField(
+                              controller: _email,
+                              keyboardType: TextInputType.emailAddress,
+                              autofillHints: const [AutofillHints.email],
+                              decoration: const InputDecoration(
+                                labelText: 'E-mail',
+                                prefixIcon: Icon(Icons.alternate_email),
+                              ),
+                              validator: (value) {
+                                final text = value?.trim() ?? '';
+                                if (!text.contains('@') ||
+                                    !text.contains('.')) {
+                                  return 'Informe um e-mail válido.';
+                                }
+                                return null;
+                              },
+                            ),
+                            const SizedBox(height: 12),
+                            TextFormField(
+                              controller: _password,
+                              obscureText: _obscure,
+                              autofillHints: const [AutofillHints.password],
+                              onFieldSubmitted: (_) => _submit(),
+                              decoration: InputDecoration(
+                                labelText: 'Senha',
+                                prefixIcon: const Icon(Icons.lock_outline),
+                                suffixIcon: IconButton(
+                                  tooltip: _obscure
+                                      ? 'Mostrar senha'
+                                      : 'Ocultar senha',
+                                  onPressed: () =>
+                                      setState(() => _obscure = !_obscure),
+                                  icon: Icon(
+                                    _obscure
+                                        ? Icons.visibility_outlined
+                                        : Icons.visibility_off_outlined,
+                                  ),
+                                ),
+                              ),
+                              validator: (value) => (value ?? '').length < 6
+                                  ? 'A senha deve ter pelo menos 6 caracteres.'
+                                  : null,
+                            ),
+                            const SizedBox(height: 18),
+                            FilledButton.icon(
+                              onPressed: _submitting ? null : _submit,
+                              icon: const Icon(Icons.login),
+                              label: const Text('Entrar'),
+                            ),
+                            const SizedBox(height: 10),
+                            OutlinedButton.icon(
+                              onPressed: () => context.push('/cadastro'),
+                              icon: const Icon(Icons.person_add_alt_1_outlined),
+                              label: const Text('Criar conta de estudante'),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                  if (demoAccounts.isNotEmpty) const SizedBox(height: 16),
+                  if (demoAccounts.isNotEmpty)
+                    Card(
+                      child: ExpansionTile(
+                        shape: const Border(),
+                        leading: Icon(
+                          Icons.science_outlined,
+                          color: theme.colorScheme.primary,
+                        ),
+                        title: const Text('Contas de demonstração'),
+                        subtitle: const Text(
+                          'Dados fictícios para testar os três perfis',
+                        ),
+                        childrenPadding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
+                        children: [
+                          ...demoUsers.map(
+                            (user) => ListTile(
+                              dense: true,
+                              leading: Icon(_roleIcon(user.role)),
+                              title: Text(user.name),
+                              subtitle: Text(
+                                '${user.role.label} · ${user.status.label}',
+                              ),
+                              trailing: const Icon(Icons.touch_app_outlined),
+                              onTap: () => _fillDemo(user),
+                            ),
+                          ),
+                          ...demoDrivers.map(
+                            (user) => ListTile(
+                              dense: true,
+                              leading: Icon(_roleIcon(user.role)),
+                              title: Text(user.name),
+                              subtitle: Text(
+                                '${user.role.label} · ${user.email}',
+                              ),
+                              trailing: const Icon(Icons.touch_app_outlined),
+                              onTap: () => _fillDemo(user),
+                            ),
+                          ),
+                          Padding(
+                            padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+                            child: Text(
+                              'Toque em uma conta para preencher o e-mail e a '
+                              'senha. Depois confirme em Entrar.',
+                              style: theme.textTheme.bodySmall?.copyWith(
+                                color: theme.colorScheme.onSurfaceVariant,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  IconData _roleIcon(UserRole role) => switch (role) {
+    UserRole.student => Icons.school_outlined,
+    UserRole.driver => Icons.directions_bus_outlined,
+    UserRole.admin => Icons.admin_panel_settings_outlined,
+  };
+}
+
+class SignupScreen extends ConsumerStatefulWidget {
+  const SignupScreen({super.key, this.editingStudentId});
+
+  final String? editingStudentId;
+
+  @override
+  ConsumerState<SignupScreen> createState() => _SignupScreenState();
+}
+
+class _SignupScreenState extends ConsumerState<SignupScreen> {
+  final _formKey = GlobalKey<FormState>();
+  final _name = TextEditingController();
+  final _email = TextEditingController();
+  final _phone = TextEditingController();
+  final _password = TextEditingController();
+  final Map<DocumentType, PickedDocument> _picked = {};
+  String? _collegeId;
+  bool _obscure = true;
+  bool _submitting = false;
+  bool _prefilled = false;
+
+  bool get _editing => widget.editingStudentId != null;
+
+  @override
+  void dispose() {
+    _name.dispose();
+    _email.dispose();
+    _phone.dispose();
+    _password.dispose();
+    super.dispose();
+  }
+
+  void _prefill(UserAccount student) {
+    if (_prefilled) return;
+    _prefilled = true;
+    _name.text = student.name;
+    _email.text = student.email;
+    _phone.text = student.phone;
+    _collegeId = student.collegeId;
+  }
+
+  Future<void> _pick(DocumentType type) async {
+    try {
+      final file = await FilePicker.pickFile();
+      if (file == null) return;
+      final bytes = await file.readAsBytes();
+      if (bytes.isEmpty) {
+        throw const AppException('Não foi possível ler o arquivo selecionado.');
+      }
+      if (bytes.length > 2 * 1024 * 1024) {
+        throw const AppException('O arquivo deve ter no máximo 2 MB.');
+      }
+      setState(() {
+        _picked[type] = PickedDocument(
+          type: type,
+          fileName: file.name,
+          mimeType: _mimeFor(file.extension),
+          bytes: bytes,
+        );
+      });
+    } on Object catch (error) {
+      if (mounted) showErrorSnack(context, error);
+    }
+  }
+
+  String _mimeFor(String? extension) {
+    return switch ((extension ?? '').toLowerCase()) {
+      'pdf' => 'application/pdf',
+      'png' => 'image/png',
+      'jpg' || 'jpeg' => 'image/jpeg',
+      _ => 'application/octet-stream',
+    };
+  }
+
+  Future<void> _submit() async {
+    if (!_formKey.currentState!.validate()) return;
+    if (_collegeId == null) {
+      showErrorSnack(context, const AppException('Selecione sua faculdade.'));
+      return;
+    }
+    setState(() => _submitting = true);
+    final controller = ref.read(appControllerProvider.notifier);
+    final backend = ref.read(backendProvider);
+    try {
+      if (_editing) {
+        controller.mutate(
+          () => backend.updateStudentRegistration(
+            studentId: widget.editingStudentId!,
+            name: _name.text,
+            phone: _phone.text,
+            collegeId: _collegeId!,
+            documents: _picked.values.toList(),
+          ),
+        );
+        if (mounted) {
+          showSuccessSnack(
+            context,
+            'Cadastro atualizado e enviado para nova análise.',
+          );
+          Navigator.pop(context);
+        }
+      } else {
+        final student = controller.mutate(
+          () => backend.registerStudent(
+            name: _name.text,
+            email: _email.text,
+            phone: _phone.text,
+            password: _password.text,
+            collegeId: _collegeId!,
+            documents: _picked.values.toList(),
+          ),
+        );
+        controller.signIn(student.email, _password.text);
+        if (mounted) {
+          showSuccessSnack(
+            context,
+            'Cadastro enviado. Acompanhe a aprovação na tela inicial.',
+          );
+          context.go('/');
+        }
+      }
+    } on Object catch (error) {
+      if (mounted) showErrorSnack(context, error);
+    } finally {
+      if (mounted) setState(() => _submitting = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final backend = ref.watch(backendProvider);
+    final controller = ref.watch(appControllerProvider);
+    if (_editing) {
+      // Só o próprio titular corrige o cadastro: usa a conta da sessão.
+      final student = controller.currentUser;
+      if (student != null && student.id == widget.editingStudentId) {
+        _prefill(student);
+      }
+    }
+    final colleges = backend.publicColleges();
+    final existingDocs = _editing
+        ? backend.documentsFor(
+            requesterId: widget.editingStudentId!,
+            studentId: widget.editingStudentId!,
+          )
+        : const <StudentDocument>[];
+
+    return Scaffold(
+      appBar: AppBar(title: Text(_editing ? 'Corrigir cadastro' : 'Cadastro')),
+      body: SafeArea(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(20, 12, 20, 32),
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 620),
+              child: Form(
+                key: _formKey,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    if (!_editing) ...[
+                      Text(
+                        'Solicitação de cadastro',
+                        style: theme.textTheme.headlineSmall?.copyWith(
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        'O acesso às viagens é liberado após a aprovação da '
+                        'administração.',
+                        style: theme.textTheme.bodyMedium?.copyWith(
+                          color: theme.colorScheme.onSurfaceVariant,
+                        ),
+                      ),
+                      const SizedBox(height: 20),
+                    ],
+                    SectionCard(
+                      title: 'Dados pessoais',
+                      child: Column(
+                        children: [
+                          TextFormField(
+                            controller: _name,
+                            textCapitalization: TextCapitalization.words,
+                            decoration: const InputDecoration(
+                              labelText: 'Nome completo',
+                              prefixIcon: Icon(Icons.person_outline),
+                            ),
+                            validator: (value) =>
+                                (value?.trim().length ?? 0) < 3
+                                ? 'Informe o nome completo.'
+                                : null,
+                          ),
+                          const SizedBox(height: 12),
+                          TextFormField(
+                            controller: _email,
+                            enabled: !_editing,
+                            keyboardType: TextInputType.emailAddress,
+                            decoration: const InputDecoration(
+                              labelText: 'E-mail',
+                              prefixIcon: Icon(Icons.alternate_email),
+                            ),
+                            validator: (value) {
+                              final text = value?.trim() ?? '';
+                              if (!text.contains('@') || !text.contains('.')) {
+                                return 'Informe um e-mail válido.';
+                              }
+                              return null;
+                            },
+                          ),
+                          const SizedBox(height: 12),
+                          TextFormField(
+                            controller: _phone,
+                            keyboardType: TextInputType.phone,
+                            decoration: const InputDecoration(
+                              labelText: 'Telefone com DDD',
+                              prefixIcon: Icon(Icons.phone_outlined),
+                            ),
+                            validator: (value) =>
+                                (value ?? '')
+                                        .replaceAll(RegExp(r'\D'), '')
+                                        .length <
+                                    10
+                                ? 'Informe um telefone com DDD.'
+                                : null,
+                          ),
+                          const SizedBox(height: 12),
+                          DropdownButtonFormField<String>(
+                            initialValue: _collegeId,
+                            isExpanded: true,
+                            decoration: const InputDecoration(
+                              labelText: 'Faculdade',
+                              prefixIcon: Icon(Icons.school_outlined),
+                            ),
+                            items: colleges
+                                .map(
+                                  (college) => DropdownMenuItem(
+                                    value: college.id,
+                                    child: Text(
+                                      '${college.name} · ${college.city}',
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                  ),
+                                )
+                                .toList(),
+                            onChanged: (value) =>
+                                setState(() => _collegeId = value),
+                            validator: (value) => value == null
+                                ? 'Selecione sua faculdade.'
+                                : null,
+                          ),
+                          if (!_editing) ...[
+                            const SizedBox(height: 12),
+                            TextFormField(
+                              controller: _password,
+                              obscureText: _obscure,
+                              decoration: InputDecoration(
+                                labelText: 'Senha (mínimo 6 caracteres)',
+                                prefixIcon: const Icon(Icons.lock_outline),
+                                suffixIcon: IconButton(
+                                  tooltip: _obscure
+                                      ? 'Mostrar senha'
+                                      : 'Ocultar senha',
+                                  onPressed: () =>
+                                      setState(() => _obscure = !_obscure),
+                                  icon: Icon(
+                                    _obscure
+                                        ? Icons.visibility_outlined
+                                        : Icons.visibility_off_outlined,
+                                  ),
+                                ),
+                              ),
+                              validator: (value) => (value ?? '').length < 6
+                                  ? 'A senha deve ter pelo menos 6 caracteres.'
+                                  : null,
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 14),
+                    SectionCard(
+                      title: 'Documentos',
+                      subtitle:
+                          'Arquivos ficam privados: apenas você e a equipe de '
+                          'revisão podem acessar.',
+                      child: Column(
+                        children: DocumentType.values.map((type) {
+                          final picked = _picked[type];
+                          final matches = existingDocs
+                              .where((doc) => doc.type == type)
+                              .toList();
+                          final existing = matches.isEmpty
+                              ? null
+                              : matches.first;
+                          final fileName =
+                              picked?.fileName ?? existing?.fileName;
+                          return Padding(
+                            padding: const EdgeInsets.only(bottom: 10),
+                            child: Row(
+                              children: [
+                                Icon(
+                                  picked != null || existing != null
+                                      ? Icons.check_circle_outline
+                                      : Icons.upload_file_outlined,
+                                  color: picked != null || existing != null
+                                      ? theme.colorScheme.primary
+                                      : theme.colorScheme.onSurfaceVariant,
+                                ),
+                                const SizedBox(width: 10),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        type.label,
+                                        style: theme.textTheme.bodyMedium
+                                            ?.copyWith(
+                                              fontWeight: FontWeight.w600,
+                                            ),
+                                      ),
+                                      Text(
+                                        fileName ?? 'Nenhum arquivo anexado',
+                                        style: theme.textTheme.bodySmall
+                                            ?.copyWith(
+                                              color: theme
+                                                  .colorScheme
+                                                  .onSurfaceVariant,
+                                            ),
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                TextButton(
+                                  onPressed: () => _pick(type),
+                                  child: Text(
+                                    picked != null || existing != null
+                                        ? 'Trocar'
+                                        : 'Anexar',
+                                  ),
+                                ),
+                              ],
+                            ),
+                          );
+                        }).toList(),
+                      ),
+                    ),
+                    const SizedBox(height: 20),
+                    FilledButton.icon(
+                      onPressed: _submitting ? null : _submit,
+                      icon: _submitting
+                          ? const SizedBox(
+                              width: 18,
+                              height: 18,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : Icon(_editing ? Icons.save_outlined : Icons.send),
+                      label: Text(
+                        _editing ? 'Salvar e reenviar' : 'Enviar cadastro',
+                      ),
+                    ),
+                    if (controller.currentUser?.status ==
+                        AccountStatus.rejected) ...[
+                      const SizedBox(height: 12),
+                      Text(
+                        'Após o reenvio, o cadastro volta para a fila de '
+                        'análise.',
+                        textAlign: TextAlign.center,
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: theme.colorScheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}

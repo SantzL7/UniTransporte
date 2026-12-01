@@ -1,0 +1,865 @@
+import 'dart:convert';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:intl/date_symbol_data_local.dart';
+import 'package:unitransporte/core/format.dart';
+import 'package:unitransporte/data/backend.dart';
+import 'package:unitransporte/data/document_store.dart';
+import 'package:unitransporte/data/models.dart';
+import 'package:unitransporte/data/seed.dart';
+import 'package:unitransporte/data/store.dart';
+
+/// 07:00 em America/Bahia: as viagens de ida e volta "de hoje" do seed ainda
+/// estão com a janela de confirmação aberta.
+final _now = DateTime.utc(2026, 12, 1, 10);
+
+const _admin = 'user-admin';
+const _maria = 'user-maria'; // aprovada, Faculdade Aurora
+const _joao = 'user-joao'; // aprovado, Serra Azul
+const _lucas = 'user-lucas'; // pendente, Faculdade Aurora
+const _bia = 'user-bia'; // rejeitada, Serra Azul
+const _carlos = 'user-driver-carlos'; // viagens da Aurora
+const _renata = 'user-driver-renata'; // viagens da Serra Azul
+
+const _auroraIda = 'trip-aurora-ida-hoje';
+const _auroraVolta = 'trip-aurora-volta-hoje';
+const _serraIda = 'trip-serra-ida-hoje';
+
+late FixedClock clock;
+late LocalBackend backend;
+
+Matcher _throwsCode(String code) =>
+    throwsA(isA<AppException>().having((error) => error.code, 'code', code));
+
+List<PickedDocument> _documents() => [
+  for (final type in DocumentType.values)
+    PickedDocument(
+      type: type,
+      fileName: '${type.name}.txt',
+      mimeType: 'text/plain',
+      bytes: utf8.encode('Documento fictício ${type.name}'),
+    ),
+];
+
+UserAccount _user(String id) =>
+    backend.adminCatalog(_admin).users.firstWhere((user) => user.id == id);
+
+Trip _trip(String id) => backend.data.trips.firstWhere((trip) => trip.id == id);
+
+void main() {
+  setUpAll(() => initializeDateFormatting('pt_BR'));
+
+  setUp(() {
+    clock = FixedClock(_now);
+    backend = LocalBackend(
+      data: buildSeed(_now),
+      store: MemoryStore(),
+      clock: clock,
+    );
+  });
+
+  group('Cadastro e aprovação', () {
+    test('cadastro público cria estudante pendente sem acesso às viagens', () {
+      final student = backend.registerStudent(
+        name: 'Paula Teste',
+        email: 'Paula@Exemplo.com',
+        phone: '(75) 98888-1234',
+        password: 'segredo1',
+        collegeId: 'college-aurora',
+        documents: _documents(),
+      );
+
+      expect(student.role, UserRole.student);
+      expect(student.status, AccountStatus.pending);
+      expect(student.email, 'paula@exemplo.com');
+      expect(
+        () => backend.eligibleTrips(student.id),
+        _throwsCode('account-pending'),
+      );
+      expect(
+        () => backend.confirmTrip(studentId: student.id, tripId: _auroraIda),
+        _throwsCode('account-pending'),
+      );
+    });
+
+    test('exige todos os documentos e e-mail único', () {
+      expect(
+        () => backend.registerStudent(
+          name: 'Sem Docs',
+          email: 'semdocs@exemplo.com',
+          phone: '(75) 98888-0000',
+          password: 'segredo1',
+          collegeId: 'college-aurora',
+          documents: _documents().take(1).toList(),
+        ),
+        _throwsCode('missing-document'),
+      );
+      expect(
+        () => backend.registerStudent(
+          name: 'Duplicada',
+          email: 'maria@unitransporte.demo',
+          phone: '(75) 98888-0000',
+          password: 'segredo1',
+          collegeId: 'college-aurora',
+          documents: _documents(),
+        ),
+        _throwsCode('email-in-use'),
+      );
+    });
+
+    test('usuário comum não aprova cadastro nem lê documentos alheios', () {
+      expect(
+        () => backend.reviewStudent(
+          adminId: _maria,
+          studentId: _lucas,
+          approve: true,
+        ),
+        _throwsCode('forbidden'),
+      );
+      expect(
+        () => backend.reviewStudent(
+          adminId: _carlos,
+          studentId: _lucas,
+          approve: true,
+        ),
+        _throwsCode('forbidden'),
+      );
+      expect(
+        () => backend.documentsFor(requesterId: _maria, studentId: _lucas),
+        _throwsCode('forbidden'),
+      );
+      expect(
+        () => backend.documentsFor(requesterId: _carlos, studentId: _lucas),
+        _throwsCode('forbidden'),
+      );
+      expect(
+        backend.documentsFor(requesterId: _lucas, studentId: _lucas),
+        hasLength(DocumentType.values.length),
+      );
+      expect(
+        backend.documentsFor(requesterId: _admin, studentId: _lucas),
+        hasLength(DocumentType.values.length),
+      );
+    });
+
+    test('aprovação registra autor, horário e auditoria', () {
+      final auditBefore = backend.data.audit.length;
+      final approved = backend.reviewStudent(
+        adminId: _admin,
+        studentId: _lucas,
+        approve: true,
+      );
+
+      expect(approved.status, AccountStatus.approved);
+      expect(approved.reviewedBy, _admin);
+      expect(approved.reviewedAtUtc, _now);
+      expect(backend.data.audit.length, auditBefore + 1);
+      final entry = backend.data.audit.last;
+      expect(entry.actorId, _admin);
+      expect(entry.entityId, _lucas);
+      expect(entry.action, 'Aprovar cadastro');
+      expect(entry.atUtc, _now);
+      expect(backend.eligibleTrips(_lucas), isNotEmpty);
+    });
+
+    test('rejeição exige motivo visível ao titular e permite reenvio', () {
+      expect(
+        () => backend.reviewStudent(
+          adminId: _admin,
+          studentId: _lucas,
+          approve: false,
+          reason: '',
+        ),
+        _throwsCode('validation'),
+      );
+      backend.reviewStudent(
+        adminId: _admin,
+        studentId: _lucas,
+        approve: false,
+        reason: 'Comprovante de residência vencido.',
+      );
+      final rejected = _user(_lucas);
+      expect(rejected.status, AccountStatus.rejected);
+      expect(rejected.rejectionReason, 'Comprovante de residência vencido.');
+      expect(backend.data.audit.last.action, 'Rejeitar cadastro');
+
+      backend.updateStudentRegistration(
+        studentId: _lucas,
+        name: 'Lucas Ferreira',
+        phone: '(75) 99999-0006',
+        collegeId: 'college-aurora',
+        documents: _documents().take(1).toList(),
+      );
+      final resent = _user(_lucas);
+      expect(resent.status, AccountStatus.pending);
+      expect(resent.rejectionReason, isNull);
+    });
+
+    test('conta rejeitada entra, mas não confirma viagens', () {
+      expect(
+        backend.authenticate('bia@unitransporte.demo', 'estudante123').id,
+        _bia,
+      );
+      expect(() => backend.eligibleTrips(_bia), _throwsCode('account-pending'));
+    });
+
+    test('login inválido usa mensagem genérica', () {
+      expect(
+        () => backend.authenticate('maria@unitransporte.demo', 'errada'),
+        _throwsCode('auth'),
+      );
+      expect(
+        () => backend.authenticate('ninguem@exemplo.com', 'x'),
+        _throwsCode('auth'),
+      );
+    });
+  });
+
+  group('Elegibilidade e confirmação por trecho', () {
+    test('cada estudante vê apenas viagens da sua faculdade', () {
+      final mariaTrips = backend.eligibleTrips(_maria);
+      final joaoTrips = backend.eligibleTrips(_joao);
+
+      expect(mariaTrips, isNotEmpty);
+      expect(joaoTrips, isNotEmpty);
+      expect(mariaTrips.every((t) => t.collegeId == 'college-aurora'), isTrue);
+      expect(joaoTrips.every((t) => t.collegeId == 'college-serra'), isTrue);
+      expect(
+        () => backend.confirmTrip(studentId: _maria, tripId: _serraIda),
+        _throwsCode('forbidden'),
+      );
+    });
+
+    test(
+      'cancelar a ida mantém a volta confirmada; reconfirmar é possível',
+      () {
+        backend.reviewStudent(
+          adminId: _admin,
+          studentId: _lucas,
+          approve: true,
+        );
+        backend.confirmTrip(studentId: _lucas, tripId: _auroraIda);
+        backend.confirmTrip(studentId: _lucas, tripId: _auroraVolta);
+
+        backend.cancelConfirmation(studentId: _lucas, tripId: _auroraIda);
+
+        expect(
+          backend
+              .studentTripStatus(
+                requesterId: _admin,
+                tripId: _auroraIda,
+                studentId: _lucas,
+              )
+              .confirmation!
+              .status,
+          ConfirmationStatus.cancelled,
+        );
+        expect(
+          backend
+              .studentTripStatus(
+                requesterId: _admin,
+                tripId: _auroraVolta,
+                studentId: _lucas,
+              )
+              .confirmation!
+              .status,
+          ConfirmationStatus.confirmed,
+        );
+
+        backend.confirmTrip(studentId: _lucas, tripId: _auroraIda);
+        expect(
+          backend
+              .studentTripStatus(
+                requesterId: _admin,
+                tripId: _auroraIda,
+                studentId: _lucas,
+              )
+              .confirmation!
+              .status,
+          ConfirmationStatus.confirmed,
+        );
+      },
+    );
+
+    test('ações repetidas não duplicam registros', () {
+      backend.reviewStudent(adminId: _admin, studentId: _lucas, approve: true);
+      final first = backend.confirmTrip(studentId: _lucas, tripId: _auroraIda);
+      final second = backend.confirmTrip(studentId: _lucas, tripId: _auroraIda);
+      final third = backend.confirmTrip(studentId: _lucas, tripId: _auroraIda);
+      backend.cancelConfirmation(studentId: _lucas, tripId: _auroraIda);
+      backend.cancelConfirmation(studentId: _lucas, tripId: _auroraIda);
+      backend.confirmTrip(studentId: _lucas, tripId: _auroraIda);
+
+      expect(second.id, first.id);
+      expect(third.id, first.id);
+      final records = backend.data.confirmations.where(
+        (c) => c.tripId == _auroraIda && c.studentId == _lucas,
+      );
+      expect(records, hasLength(1));
+      expect(records.single.id, first.id);
+    });
+
+    test('confirmações concorrentes resultam em um único registro', () async {
+      backend.reviewStudent(adminId: _admin, studentId: _lucas, approve: true);
+      await Future.wait([
+        for (var i = 0; i < 20; i++)
+          Future(
+            () => backend.confirmTrip(studentId: _lucas, tripId: _auroraVolta),
+          ),
+      ]);
+      expect(
+        backend.data.confirmations.where(
+          (c) => c.tripId == _auroraVolta && c.studentId == _lucas,
+        ),
+        hasLength(1),
+      );
+    });
+
+    test('no instante do limite e depois dele o backend bloqueia', () {
+      final deadline = _trip(_auroraIda).boardingDeadlineUtc;
+
+      clock.instant = deadline.subtract(const Duration(seconds: 1));
+      backend.cancelConfirmation(studentId: _maria, tripId: _auroraIda);
+
+      clock.instant = deadline;
+      expect(
+        () => backend.confirmTrip(studentId: _maria, tripId: _auroraIda),
+        _throwsCode('deadline'),
+      );
+      expect(
+        () => backend
+            .cancelConfirmation(studentId: _maria, tripId: _auroraVolta)
+            .toString(),
+        returnsNormally,
+        reason: 'A volta tem limite próprio e continua aberta.',
+      );
+
+      clock.instant = deadline.add(const Duration(minutes: 5));
+      expect(
+        () => backend.confirmTrip(studentId: _maria, tripId: _auroraIda),
+        _throwsCode('deadline'),
+      );
+      expect(
+        () => backend.cancelConfirmation(studentId: _maria, tripId: _auroraIda),
+        _throwsCode('deadline'),
+      );
+    });
+  });
+
+  group('Motorista e chamada', () {
+    test('motorista acessa apenas as viagens atribuídas', () {
+      final trips = backend.driverTrips(_carlos);
+      expect(trips, isNotEmpty);
+      expect(trips.every((t) => t.driverId == 'driver-carlos'), isTrue);
+      expect(
+        () => backend.boardingList(driverUserId: _carlos, tripId: _serraIda),
+        _throwsCode('forbidden'),
+      );
+      expect(
+        () => backend.openRollCall(driverUserId: _carlos, tripId: _serraIda),
+        _throwsCode('forbidden'),
+      );
+      expect(
+        () => backend.boardingList(driverUserId: _maria, tripId: _auroraIda),
+        _throwsCode('forbidden'),
+      );
+    });
+
+    test(
+      'chamada da volta: confirmado sem conferência → presente no histórico',
+      () {
+        final before = backend.boardingList(
+          driverUserId: _carlos,
+          tripId: _auroraVolta,
+        );
+        final mariaEntry = before.singleWhere((e) => e.studentId == _maria);
+        expect(mariaEntry.attendanceStatus, AttendanceStatus.notChecked);
+
+        expect(
+          () => backend.markAttendance(
+            driverUserId: _carlos,
+            tripId: _auroraVolta,
+            studentId: _maria,
+            status: AttendanceStatus.present,
+          ),
+          _throwsCode('roll-call-closed'),
+          reason: 'Presença só pode ser marcada com a chamada aberta.',
+        );
+
+        backend.openRollCall(driverUserId: _carlos, tripId: _auroraVolta);
+        expect(
+          () => backend.closeRollCall(
+            driverUserId: _carlos,
+            tripId: _auroraVolta,
+          ),
+          _throwsCode('pending-attendance'),
+        );
+        backend.markAttendance(
+          driverUserId: _carlos,
+          tripId: _auroraVolta,
+          studentId: _maria,
+          status: AttendanceStatus.present,
+        );
+        backend.closeRollCall(driverUserId: _carlos, tripId: _auroraVolta);
+
+        final attendance = backend
+            .studentTripStatus(
+              requesterId: _admin,
+              tripId: _auroraVolta,
+              studentId: _maria,
+            )
+            .attendance!;
+        expect(attendance.status, AttendanceStatus.present);
+        expect(attendance.updatedBy, _carlos);
+        expect(attendance.updatedAtUtc, _now);
+        expect(
+          backend
+              .tripInfo(requesterId: _admin, tripId: _auroraVolta)
+              .rollCall!
+              .status,
+          RollCallStatus.closed,
+        );
+
+        final history = backend
+            .studentHistory(requesterId: _maria, studentId: _maria)
+            .singleWhere((h) => h.trip.id == _auroraVolta);
+        expect(history.attendance!.status, AttendanceStatus.present);
+
+        expect(
+          () => backend.markAttendance(
+            driverUserId: _carlos,
+            tripId: _auroraVolta,
+            studentId: _maria,
+            status: AttendanceStatus.absent,
+          ),
+          _throwsCode('roll-call-closed'),
+          reason: 'Após encerrar, só a administração corrige.',
+        );
+      },
+    );
+
+    test('falta na ida preserva a confirmação da volta', () {
+      backend.openRollCall(driverUserId: _carlos, tripId: _auroraIda);
+      backend.markAttendance(
+        driverUserId: _carlos,
+        tripId: _auroraIda,
+        studentId: _maria,
+        status: AttendanceStatus.absent,
+      );
+      expect(
+        backend
+            .studentTripStatus(
+              requesterId: _admin,
+              tripId: _auroraVolta,
+              studentId: _maria,
+            )
+            .confirmation!
+            .status,
+        ConfirmationStatus.confirmed,
+      );
+      expect(
+        backend
+            .boardingList(driverUserId: _carlos, tripId: _auroraVolta)
+            .map((e) => e.studentId),
+        contains(_maria),
+      );
+    });
+
+    test(
+      'correção posterior só pelo administrador, com motivo e auditoria',
+      () {
+        backend.openRollCall(driverUserId: _carlos, tripId: _auroraVolta);
+        backend.markAttendance(
+          driverUserId: _carlos,
+          tripId: _auroraVolta,
+          studentId: _maria,
+          status: AttendanceStatus.absent,
+        );
+        backend.closeRollCall(driverUserId: _carlos, tripId: _auroraVolta);
+
+        expect(
+          () => backend.adminCorrectAttendance(
+            adminId: _carlos,
+            tripId: _auroraVolta,
+            studentId: _maria,
+            status: AttendanceStatus.present,
+            reason: 'Embarcou atrasada',
+          ),
+          _throwsCode('forbidden'),
+        );
+        expect(
+          () => backend.adminCorrectAttendance(
+            adminId: _admin,
+            tripId: _auroraVolta,
+            studentId: _maria,
+            status: AttendanceStatus.present,
+            reason: '',
+          ),
+          _throwsCode('validation'),
+        );
+        backend.adminCorrectAttendance(
+          adminId: _admin,
+          tripId: _auroraVolta,
+          studentId: _maria,
+          status: AttendanceStatus.present,
+          reason: 'Embarcou atrasada',
+        );
+        expect(
+          backend
+              .studentTripStatus(
+                requesterId: _admin,
+                tripId: _auroraVolta,
+                studentId: _maria,
+              )
+              .attendance!
+              .status,
+          AttendanceStatus.present,
+        );
+        expect(backend.data.audit.last.action, 'Corrigir presença');
+      },
+    );
+
+    test('viagem cancelada preserva histórico e bloqueia o fluxo normal', () {
+      backend.cancelTrip(
+        adminId: _admin,
+        tripId: _auroraVolta,
+        reason: 'Ônibus em manutenção',
+      );
+      expect(backend.data.audit.last.action, 'Cancelar viagem');
+
+      expect(
+        backend
+            .studentTripStatus(
+              requesterId: _admin,
+              tripId: _auroraVolta,
+              studentId: _maria,
+            )
+            .confirmation!
+            .status,
+        ConfirmationStatus.confirmed,
+      );
+      expect(
+        backend
+            .studentHistory(requesterId: _maria, studentId: _maria)
+            .map((h) => h.trip.id),
+        contains(_auroraVolta),
+      );
+      expect(
+        backend.eligibleTrips(_maria).map((t) => t.id),
+        isNot(contains(_auroraVolta)),
+      );
+      expect(
+        () => backend.confirmTrip(studentId: _maria, tripId: _auroraVolta),
+        _throwsCode('trip-cancelled'),
+      );
+      expect(
+        () =>
+            backend.cancelConfirmation(studentId: _maria, tripId: _auroraVolta),
+        _throwsCode('trip-cancelled'),
+      );
+      expect(
+        () => backend.openRollCall(driverUserId: _carlos, tripId: _auroraVolta),
+        _throwsCode('trip-cancelled'),
+      );
+    });
+
+    test('contato do motorista segue a finalidade operacional', () {
+      expect(
+        backend.tripDriverContact(requesterId: _maria, tripId: _auroraIda).id,
+        'driver-carlos',
+      );
+      expect(
+        backend.tripDriverContact(requesterId: _admin, tripId: _auroraIda).id,
+        'driver-carlos',
+      );
+      expect(
+        () => backend.tripDriverContact(requesterId: _joao, tripId: _auroraIda),
+        _throwsCode('forbidden'),
+      );
+      expect(
+        () =>
+            backend.tripDriverContact(requesterId: _lucas, tripId: _auroraIda),
+        _throwsCode('forbidden'),
+      );
+      expect(
+        () =>
+            backend.tripDriverContact(requesterId: _renata, tripId: _auroraIda),
+        _throwsCode('forbidden'),
+      );
+    });
+  });
+
+  group('Fuso America/Bahia', () {
+    test(
+      'horário local da Bahia vira instante UTC sem depender do aparelho',
+      () {
+        expect(
+          serviceDateTimeToUtc('2026-12-01', '11:35'),
+          DateTime.utc(2026, 12, 1, 14, 35),
+        );
+        expect(
+          formatDateTime(DateTime.utc(2026, 12, 1, 14, 35)),
+          '01/12/2026 11:35',
+        );
+      },
+    );
+
+    test('limite do seed fica antes da partida, inclusive à meia-noite', () {
+      final instants = [
+        _now,
+        // 23:50, 23:58 e 00:03 em America/Bahia.
+        DateTime.utc(2026, 12, 2, 2, 50),
+        DateTime.utc(2026, 12, 2, 2, 58),
+        DateTime.utc(2026, 12, 2, 3, 3),
+      ];
+      for (final trip in [
+        for (final instant in instants) ...buildSeed(instant).trips,
+      ]) {
+        final departure = serviceDateTimeToUtc(
+          trip.serviceDate,
+          trip.departureTime,
+        );
+        expect(
+          trip.boardingDeadlineUtc.isBefore(departure),
+          isTrue,
+          reason: '${trip.id}: limite deve preceder a saída',
+        );
+      }
+    });
+  });
+
+  group('Bloco 1: permissões e estados', () {
+    test('histórico só para o titular e a administração', () {
+      expect(
+        () => backend.studentHistory(requesterId: _joao, studentId: _maria),
+        _throwsCode('forbidden'),
+      );
+      expect(
+        () => backend.studentHistory(requesterId: _carlos, studentId: _maria),
+        _throwsCode('forbidden'),
+      );
+      expect(
+        backend.studentHistory(requesterId: _admin, studentId: _maria),
+        isNotEmpty,
+      );
+    });
+
+    test('tripInfo segue o vínculo com a viagem', () {
+      final info = backend.tripInfo(requesterId: _maria, tripId: _auroraIda);
+      expect(info.route!.collegeId, 'college-aurora');
+      expect(info.driver!.id, 'driver-carlos');
+      expect(
+        backend.tripInfo(requesterId: _carlos, tripId: _auroraIda).trip.id,
+        _auroraIda,
+      );
+      for (final outsider in [_joao, _lucas, _bia, _renata]) {
+        expect(
+          () => backend.tripInfo(requesterId: outsider, tripId: _auroraIda),
+          _throwsCode('forbidden'),
+          reason: outsider,
+        );
+      }
+    });
+
+    test('catálogo administrativo exige administrador', () {
+      expect(backend.adminCatalog(_admin).users, isNotEmpty);
+      for (final user in [_maria, _carlos, _lucas]) {
+        expect(() => backend.adminCatalog(user), _throwsCode('forbidden'));
+      }
+      expect(
+        backend.publicColleges().every((college) => college.active),
+        isTrue,
+      );
+    });
+
+    test('situação na viagem: titular, motorista da viagem e admin', () {
+      for (final allowed in [_maria, _carlos, _admin]) {
+        expect(
+          backend
+              .studentTripStatus(
+                requesterId: allowed,
+                tripId: _auroraVolta,
+                studentId: _maria,
+              )
+              .isConfirmed,
+          isTrue,
+          reason: allowed,
+        );
+      }
+      for (final outsider in [_joao, _lucas, _renata]) {
+        expect(
+          () => backend.studentTripStatus(
+            requesterId: outsider,
+            tripId: _auroraVolta,
+            studentId: _maria,
+          ),
+          _throwsCode('forbidden'),
+          reason: outsider,
+        );
+      }
+    });
+
+    test('avisos expõem apenas os nomes dos autores', () {
+      final maria = _user(_maria);
+      final names = backend.noticeAuthorNames(maria);
+      final authors = backend.noticesFor(maria).map((n) => n.authorId).toSet();
+      expect(names.keys.toSet(), authors);
+      expect(names.containsKey(_joao), isFalse);
+    });
+
+    test('encerrar a chamada conclui a viagem e bloqueia alterações', () {
+      backend.openRollCall(driverUserId: _carlos, tripId: _auroraVolta);
+      backend.markAttendance(
+        driverUserId: _carlos,
+        tripId: _auroraVolta,
+        studentId: _maria,
+        status: AttendanceStatus.present,
+      );
+      backend.closeRollCall(driverUserId: _carlos, tripId: _auroraVolta);
+
+      expect(_trip(_auroraVolta).status, TripStatus.completed);
+      expect(
+        () =>
+            backend.cancelConfirmation(studentId: _maria, tripId: _auroraVolta),
+        _throwsCode('trip-completed'),
+      );
+      expect(
+        () => backend.openRollCall(driverUserId: _carlos, tripId: _auroraVolta),
+        _throwsCode('roll-call-closed'),
+      );
+      expect(
+        backend.eligibleTrips(_maria).map((t) => t.id),
+        isNot(contains(_auroraVolta)),
+      );
+      expect(
+        backend
+            .studentHistory(requesterId: _maria, studentId: _maria)
+            .singleWhere((h) => h.trip.id == _auroraVolta)
+            .attendance!
+            .status,
+        AttendanceStatus.present,
+      );
+    });
+  });
+
+  group('Documentos privados', () {
+    test('conteúdo fica no DocumentStore; só titular e admin leem', () async {
+      final student = backend.registerStudent(
+        name: 'Paula Teste',
+        email: 'paula@exemplo.com',
+        phone: '(75) 98888-1234',
+        password: 'segredo1',
+        collegeId: 'college-aurora',
+        documents: _documents(),
+      );
+      final doc = backend
+          .documentsFor(requesterId: student.id, studentId: student.id)
+          .first;
+      expect(backend.data.encode(), isNot(contains('Documento fictício')));
+      final bytes = await backend.documentContent(
+        requesterId: _admin,
+        documentId: doc.id,
+      );
+      expect(utf8.decode(bytes), startsWith('Documento fictício'));
+      expect(
+        () => backend.documentContent(requesterId: _maria, documentId: doc.id),
+        _throwsCode('forbidden'),
+      );
+    });
+
+    test('reenvio inválido não altera os documentos existentes', () {
+      final before = backend
+          .documentsFor(requesterId: _bia, studentId: _bia)
+          .map((d) => d.id)
+          .toList();
+      expect(
+        () => backend.updateStudentRegistration(
+          studentId: _bia,
+          name: 'Beatriz Lima',
+          phone: '(75) 99999-0007',
+          collegeId: 'college-serra',
+          documents: const [
+            PickedDocument(
+              type: DocumentType.enrollment,
+              fileName: 'vazio.pdf',
+              mimeType: 'application/pdf',
+              bytes: [],
+            ),
+          ],
+        ),
+        _throwsCode('validation'),
+      );
+      expect(
+        backend
+            .documentsFor(requesterId: _bia, studentId: _bia)
+            .map((d) => d.id),
+        before,
+      );
+      expect(_user(_bia).status, AccountStatus.rejected);
+    });
+  });
+
+  group('Migração do formato 1', () {
+    test('corrige prazos e move documentos para o store', () async {
+      final current = buildSeed(_now);
+      final json = jsonDecode(current.encode()) as Map<String, Object?>;
+      json['version'] = 1;
+      final expected = <String, DateTime>{};
+      for (final raw in json['trips']! as List<Object?>) {
+        final trip = raw! as Map<String, Object?>;
+        final correct = DateTime.parse(trip['boardingDeadlineUtc']! as String);
+        expected[trip['id']! as String] = correct;
+        // Como a versão 1 gravava: relógio da Bahia no fuso do aparelho + 3h.
+        final wall = toBahia(correct);
+        final legacy = DateTime(
+          wall.year,
+          wall.month,
+          wall.day,
+          wall.hour,
+          wall.minute,
+        ).add(const Duration(hours: 3));
+        trip['boardingDeadlineUtc'] = legacy.toUtc().toIso8601String();
+      }
+      for (final raw in json['documents']! as List<Object?>) {
+        final doc = raw! as Map<String, Object?>;
+        doc['contentBase64'] = base64Encode(utf8.encode('legado ${doc['id']}'));
+      }
+
+      final store = MemoryStore();
+      await store.save(jsonEncode(json));
+      final documents = MemoryDocumentStore();
+      final migrated = await loadOrSeed(store, clock, documents: documents);
+
+      for (final trip in migrated.trips) {
+        expect(trip.boardingDeadlineUtc, expected[trip.id], reason: trip.id);
+      }
+      final first = migrated.documents.first;
+      expect(
+        utf8.decode((await documents.get(first.id))!),
+        'legado ${first.id}',
+      );
+      final saved = jsonDecode((await store.load())!) as Map<String, Object?>;
+      expect(saved['version'], AppData.schemaVersion);
+      expect(jsonEncode(saved), isNot(contains('contentBase64')));
+    });
+  });
+
+  group('Persistência local', () {
+    test('dados sobrevivem a codificação e recarga', () async {
+      final store = MemoryStore();
+      final seeded = await loadOrSeed(store, clock);
+      final local = LocalBackend(data: seeded, store: store, clock: clock);
+      local.confirmTrip(studentId: _joao, tripId: 'trip-serra-volta-hoje');
+      await store.save(local.data.encode());
+
+      final reloaded = await loadOrSeed(store, clock);
+      expect(
+        reloaded.confirmations.where(
+          (c) => c.tripId == 'trip-serra-volta-hoje' && c.studentId == _joao,
+        ),
+        hasLength(1),
+      );
+      expect(reloaded.users.length, seeded.users.length);
+    });
+  });
+}

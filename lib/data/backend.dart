@@ -1,0 +1,1944 @@
+import 'dart:convert';
+import 'dart:math';
+
+import 'package:crypto/crypto.dart';
+
+import '../core/format.dart';
+import 'document_store.dart';
+import 'models.dart';
+import 'store.dart';
+
+class PickedDocument {
+  const PickedDocument({
+    required this.type,
+    required this.fileName,
+    required this.mimeType,
+    required this.bytes,
+  });
+
+  final DocumentType type;
+  final String fileName;
+  final String mimeType;
+  final List<int> bytes;
+
+  int get sizeBytes => bytes.length;
+}
+
+class BoardingEntry {
+  const BoardingEntry({
+    required this.studentId,
+    required this.name,
+    required this.confirmedAtUtc,
+    required this.attendanceStatus,
+    this.attendanceUpdatedAtUtc,
+    this.attendanceNote,
+  });
+
+  final String studentId;
+  final String name;
+  final DateTime confirmedAtUtc;
+  final AttendanceStatus attendanceStatus;
+  final DateTime? attendanceUpdatedAtUtc;
+  final String? attendanceNote;
+}
+
+class DashboardStats {
+  const DashboardStats({
+    required this.totalStudents,
+    required this.pendingStudents,
+    required this.approvedStudents,
+    required this.confirmedOutbound,
+    required this.confirmedInbound,
+    required this.presentToday,
+    required this.absentToday,
+  });
+
+  final int totalStudents;
+  final int pendingStudents;
+  final int approvedStudents;
+  final int confirmedOutbound;
+  final int confirmedInbound;
+  final int presentToday;
+  final int absentToday;
+}
+
+/// "Backend" local que concentra autenticação, autorização e regras de negócio.
+/// A interface nunca altera os dados diretamente: todas as mutações passam por
+/// aqui, o que permite testar as permissões sem depender do Flutter.
+class LocalBackend {
+  LocalBackend({
+    required this.data,
+    required this.store,
+    required this.clock,
+    DocumentStore? documentStore,
+  }) : documentStore = documentStore ?? MemoryDocumentStore();
+
+  final AppData data;
+  final LocalStore store;
+  final Clock clock;
+
+  /// Conteúdo privado dos comprovantes (fora do estado principal).
+  final DocumentStore documentStore;
+  int _sequence = 0;
+
+  static final RegExp _emailPattern = RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$');
+
+  String _newId(String prefix) =>
+      '$prefix-${clock.nowUtc().microsecondsSinceEpoch}-${_sequence++}';
+
+  void _persist() => ignoreFuture(store.save(data.encode()));
+
+  static String newSalt() {
+    final random = Random.secure();
+    return base64UrlEncode(List<int>.generate(16, (_) => random.nextInt(256)));
+  }
+
+  static String hashPassword(String password, String salt) =>
+      sha256.convert(utf8.encode('$salt::$password')).toString();
+
+  // ---------------------------------------------------------------------------
+  // Autenticação e cadastro
+  // ---------------------------------------------------------------------------
+
+  UserAccount authenticate(String email, String password) {
+    final normalized = email.trim().toLowerCase();
+    final matches = data.users.where((user) => user.email == normalized);
+    if (matches.isEmpty) {
+      throw const AppException('E-mail ou senha inválidos.', code: 'auth');
+    }
+    final user = matches.first;
+    if (hashPassword(password, user.passwordSalt) != user.passwordHash) {
+      throw const AppException('E-mail ou senha inválidos.', code: 'auth');
+    }
+    return user;
+  }
+
+  UserAccount _userById(String id) {
+    for (final user in data.users) {
+      if (user.id == id) return user;
+    }
+    throw const AppException('Usuário não encontrado.', code: 'not-found');
+  }
+
+  bool _isActiveAdmin(UserAccount user) =>
+      user.role == UserRole.admin && user.status == AccountStatus.approved;
+
+  UserAccount requireAdmin(String userId) {
+    final user = _userById(userId);
+    if (user.role != UserRole.admin || user.status != AccountStatus.approved) {
+      throw const AppException(
+        'Ação restrita à administração.',
+        code: 'forbidden',
+      );
+    }
+    return user;
+  }
+
+  UserAccount requireApprovedStudent(String userId) {
+    final user = _userById(userId);
+    if (user.role != UserRole.student) {
+      throw const AppException(
+        'Ação exclusiva de estudantes.',
+        code: 'forbidden',
+      );
+    }
+    if (user.status != AccountStatus.approved) {
+      throw const AppException(
+        'Seu cadastro ainda não foi aprovado.',
+        code: 'account-pending',
+      );
+    }
+    if (user.collegeId == null) {
+      throw const AppException(
+        'Cadastro sem faculdade vinculada.',
+        code: 'invalid-account',
+      );
+    }
+    return user;
+  }
+
+  UserAccount registerStudent({
+    required String name,
+    required String email,
+    required String phone,
+    required String password,
+    required String collegeId,
+    required List<PickedDocument> documents,
+  }) {
+    final cleanName = name.trim();
+    final cleanEmail = email.trim().toLowerCase();
+    final cleanPhone = phone.trim();
+
+    if (cleanName.length < 3) {
+      throw const AppException('Informe o nome completo.', code: 'validation');
+    }
+    if (!_emailPattern.hasMatch(cleanEmail)) {
+      throw const AppException('Informe um e-mail válido.', code: 'validation');
+    }
+    if (cleanPhone.replaceAll(RegExp(r'\D'), '').length < 10) {
+      throw const AppException(
+        'Informe um telefone com DDD.',
+        code: 'validation',
+      );
+    }
+    if (password.length < 6) {
+      throw const AppException(
+        'A senha deve ter pelo menos 6 caracteres.',
+        code: 'validation',
+      );
+    }
+    if (data.users.any((user) => user.email == cleanEmail)) {
+      throw const AppException(
+        'Já existe uma conta com este e-mail.',
+        code: 'email-in-use',
+      );
+    }
+    final college = _college(collegeId);
+    if (!college.active) {
+      throw const AppException(
+        'Faculdade indisponível para cadastro.',
+        code: 'validation',
+      );
+    }
+    final presentTypes = documents.map((doc) => doc.type).toSet();
+    for (final type in DocumentType.values) {
+      if (!presentTypes.contains(type)) {
+        throw AppException(
+          'Envie o documento: ${type.label}.',
+          code: 'missing-document',
+        );
+      }
+    }
+    documents.forEach(_validateDocument);
+
+    final now = clock.nowUtc();
+    final salt = newSalt();
+    final student = UserAccount(
+      id: _newId('user'),
+      name: cleanName,
+      email: cleanEmail,
+      phone: cleanPhone,
+      passwordSalt: salt,
+      passwordHash: hashPassword(password, salt),
+      role: UserRole.student,
+      status: AccountStatus.pending,
+      collegeId: collegeId,
+      createdAtUtc: now,
+      updatedAtUtc: now,
+    );
+    data.users.add(student);
+    for (final picked in documents) {
+      _storeDocument(ownerId: student.id, picked: picked, now: now);
+    }
+    _persist();
+    return student;
+  }
+
+  void _validateDocument(PickedDocument picked) {
+    if (picked.bytes.isEmpty) {
+      throw AppException(
+        'O arquivo de ${picked.type.label} está vazio.',
+        code: 'validation',
+      );
+    }
+    if (picked.sizeBytes > 2 * 1024 * 1024) {
+      throw AppException(
+        'O arquivo de ${picked.type.label} excede 2 MB.',
+        code: 'validation',
+      );
+    }
+  }
+
+  void _storeDocument({
+    required String ownerId,
+    required PickedDocument picked,
+    required DateTime now,
+  }) {
+    final id = _newId('doc');
+    data.documents.add(
+      StudentDocument(
+        id: id,
+        ownerId: ownerId,
+        type: picked.type,
+        fileName: picked.fileName,
+        mimeType: picked.mimeType,
+        sizeBytes: picked.sizeBytes,
+        uploadedAtUtc: now,
+      ),
+    );
+    ignoreFuture(documentStore.put(id, picked.bytes));
+  }
+
+  /// Reenvio de cadastro após rejeição ou correção enquanto pendente.
+  void updateStudentRegistration({
+    required String studentId,
+    required String name,
+    required String phone,
+    required String collegeId,
+    List<PickedDocument> documents = const [],
+  }) {
+    final student = _userById(studentId);
+    if (student.role != UserRole.student) {
+      throw const AppException(
+        'Apenas estudantes podem atualizar o cadastro.',
+        code: 'forbidden',
+      );
+    }
+    if (student.status == AccountStatus.approved) {
+      throw const AppException(
+        'Cadastro aprovado: altere apenas os dados de contato no perfil.',
+        code: 'forbidden',
+      );
+    }
+    if (name.trim().length < 3) {
+      throw const AppException('Informe o nome completo.', code: 'validation');
+    }
+    if (phone.replaceAll(RegExp(r'\D'), '').length < 10) {
+      throw const AppException(
+        'Informe um telefone com DDD.',
+        code: 'validation',
+      );
+    }
+    _college(collegeId);
+
+    // Valida tudo antes de alterar qualquer dado.
+    documents.forEach(_validateDocument);
+    final available = {
+      ...data.documents
+          .where((doc) => doc.ownerId == studentId)
+          .map((doc) => doc.type),
+      ...documents.map((doc) => doc.type),
+    };
+    for (final type in DocumentType.values) {
+      if (!available.contains(type)) {
+        throw AppException(
+          'Envie o documento: ${type.label}.',
+          code: 'missing-document',
+        );
+      }
+    }
+
+    final now = clock.nowUtc();
+    for (final picked in documents) {
+      final replaced = data.documents
+          .where((doc) => doc.ownerId == studentId && doc.type == picked.type)
+          .toList();
+      for (final old in replaced) {
+        data.documents.remove(old);
+        ignoreFuture(documentStore.delete(old.id));
+      }
+      _storeDocument(ownerId: studentId, picked: picked, now: now);
+    }
+
+    _replaceUser(
+      student.copyWith(
+        name: name.trim(),
+        phone: phone.trim(),
+        collegeId: collegeId,
+        status: student.status == AccountStatus.rejected
+            ? AccountStatus.pending
+            : student.status,
+        clearRejectionReason: student.status == AccountStatus.rejected,
+        clearReview: student.status == AccountStatus.rejected,
+        updatedAtUtc: now,
+      ),
+    );
+    _persist();
+  }
+
+  void updateContact({
+    required String userId,
+    required String name,
+    required String phone,
+  }) {
+    final user = _userById(userId);
+    if (name.trim().length < 3) {
+      throw const AppException('Informe o nome completo.', code: 'validation');
+    }
+    if (phone.replaceAll(RegExp(r'\D'), '').length < 10) {
+      throw const AppException(
+        'Informe um telefone com DDD.',
+        code: 'validation',
+      );
+    }
+    _replaceUser(
+      user.copyWith(
+        name: name.trim(),
+        phone: phone.trim(),
+        updatedAtUtc: clock.nowUtc(),
+      ),
+    );
+    _persist();
+  }
+
+  List<StudentDocument> documentsFor({
+    required String requesterId,
+    required String studentId,
+  }) {
+    final requester = _userById(requesterId);
+    final isOwner = requesterId == studentId;
+    if (!isOwner && requester.role != UserRole.admin) {
+      throw const AppException(
+        'Documentos disponíveis apenas para o titular e a revisão.',
+        code: 'forbidden',
+      );
+    }
+    return data.documents.where((doc) => doc.ownerId == studentId).toList()
+      ..sort((a, b) => a.type.index.compareTo(b.type.index));
+  }
+
+  Future<List<int>> documentContent({
+    required String requesterId,
+    required String documentId,
+  }) async {
+    final doc = data.documents.firstWhere(
+      (item) => item.id == documentId,
+      orElse: () => throw const AppException(
+        'Documento não encontrado.',
+        code: 'not-found',
+      ),
+    );
+    documentsFor(requesterId: requesterId, studentId: doc.ownerId);
+    final bytes = await documentStore.get(documentId);
+    if (bytes == null) {
+      throw const AppException(
+        'Arquivo do documento indisponível neste dispositivo.',
+        code: 'not-found',
+      );
+    }
+    return bytes;
+  }
+
+  List<UserAccount> pendingStudents(String adminId) {
+    requireAdmin(adminId);
+    return data.users
+        .where(
+          (user) =>
+              user.role == UserRole.student &&
+              user.status == AccountStatus.pending,
+        )
+        .toList()
+      ..sort((a, b) => a.createdAtUtc.compareTo(b.createdAtUtc));
+  }
+
+  List<UserAccount> reviewedStudents(String adminId) {
+    requireAdmin(adminId);
+    return data.users
+        .where(
+          (user) =>
+              user.role == UserRole.student &&
+              user.status != AccountStatus.pending,
+        )
+        .toList()
+      ..sort(
+        (a, b) => (b.reviewedAtUtc ?? b.updatedAtUtc).compareTo(
+          a.reviewedAtUtc ?? a.updatedAtUtc,
+        ),
+      );
+  }
+
+  UserAccount reviewStudent({
+    required String adminId,
+    required String studentId,
+    required bool approve,
+    String? reason,
+    Map<String, DocumentStatus> documentDecisions = const {},
+    Map<String, String> documentNotes = const {},
+  }) {
+    final admin = requireAdmin(adminId);
+    final student = _userById(studentId);
+    if (student.role != UserRole.student) {
+      throw const AppException(
+        'Somente cadastros de estudantes podem ser revisados.',
+        code: 'validation',
+      );
+    }
+    if (student.status != AccountStatus.pending) {
+      throw const AppException(
+        'Este cadastro não está aguardando análise.',
+        code: 'invalid-state',
+      );
+    }
+    if (!approve && (reason == null || reason.trim().length < 5)) {
+      throw const AppException(
+        'Informe o motivo da rejeição (mínimo 5 caracteres).',
+        code: 'validation',
+      );
+    }
+
+    final now = clock.nowUtc();
+    for (final entry in documentDecisions.entries) {
+      final index = data.documents.indexWhere(
+        (doc) => doc.id == entry.key && doc.ownerId == studentId,
+      );
+      if (index < 0) {
+        throw const AppException(
+          'Documento não pertence a este cadastro.',
+          code: 'validation',
+        );
+      }
+      data.documents[index] = data.documents[index].copyWith(
+        status: entry.value,
+        reviewNote: documentNotes[entry.key],
+      );
+    }
+    if (approve) {
+      for (var i = 0; i < data.documents.length; i++) {
+        final doc = data.documents[i];
+        if (doc.ownerId == studentId && doc.status == DocumentStatus.pending) {
+          data.documents[i] = doc.copyWith(status: DocumentStatus.approved);
+        }
+      }
+    }
+
+    _replaceUser(
+      student.copyWith(
+        status: approve ? AccountStatus.approved : AccountStatus.rejected,
+        rejectionReason: approve ? null : reason!.trim(),
+        clearRejectionReason: approve,
+        reviewedBy: admin.id,
+        reviewedAtUtc: now,
+        updatedAtUtc: now,
+      ),
+    );
+    _audit(
+      actor: admin,
+      action: approve ? 'Aprovar cadastro' : 'Rejeitar cadastro',
+      entity: 'usuario',
+      entityId: studentId,
+      details: approve
+          ? 'Cadastro de ${student.name} aprovado.'
+          : 'Motivo: ${reason!.trim()}',
+    );
+    _persist();
+    return _userById(studentId);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Viagens e confirmações do estudante
+  // ---------------------------------------------------------------------------
+
+  List<Trip> eligibleTrips(String studentId) {
+    final student = requireApprovedStudent(studentId);
+    final today = isoDate(toBahia(clock.nowUtc()));
+    final trips =
+        data.trips
+            .where(
+              (trip) =>
+                  trip.collegeId == student.collegeId &&
+                  trip.status == TripStatus.scheduled &&
+                  trip.serviceDate.compareTo(today) >= 0,
+            )
+            .toList()
+          ..sort((a, b) {
+            final byDate = a.serviceDate.compareTo(b.serviceDate);
+            if (byDate != 0) return byDate;
+            return a.boardingDeadlineUtc.compareTo(b.boardingDeadlineUtc);
+          });
+    return trips;
+  }
+
+  Confirmation? _confirmationFor(String tripId, String studentId) {
+    for (final confirmation in data.confirmations) {
+      if (confirmation.tripId == tripId &&
+          confirmation.studentId == studentId) {
+        return confirmation;
+      }
+    }
+    return null;
+  }
+
+  Attendance? _attendanceFor(String tripId, String studentId) {
+    for (final attendance in data.attendances) {
+      if (attendance.tripId == tripId && attendance.studentId == studentId) {
+        return attendance;
+      }
+    }
+    return null;
+  }
+
+  RollCall? _rollCallFor(String tripId) {
+    for (final rollCall in data.rollCalls) {
+      if (rollCall.tripId == tripId) return rollCall;
+    }
+    return null;
+  }
+
+  int _confirmedCount(String tripId) => data.confirmations
+      .where(
+        (item) =>
+            item.tripId == tripId &&
+            item.status == ConfirmationStatus.confirmed,
+      )
+      .length;
+
+  /// Situação de um estudante numa viagem (confirmação + presença). Libera
+  /// o próprio estudante, o motorista atribuído à viagem e a administração.
+  StudentTripStatus studentTripStatus({
+    required String requesterId,
+    required String tripId,
+    required String studentId,
+  }) {
+    final requester = _userById(requesterId);
+    final trip = _trip(tripId);
+    final allowed =
+        requesterId == studentId ||
+        _isActiveAdmin(requester) ||
+        (requester.role == UserRole.driver &&
+            requester.status == AccountStatus.approved &&
+            requester.driverId == trip.driverId);
+    if (!allowed) {
+      throw const AppException(
+        'Situação disponível apenas para o titular, o motorista da viagem e '
+        'a administração.',
+        code: 'forbidden',
+      );
+    }
+    return StudentTripStatus(
+      confirmation: _confirmationFor(tripId, studentId),
+      attendance: _attendanceFor(tripId, studentId),
+    );
+  }
+
+  Confirmation confirmTrip({
+    required String studentId,
+    required String tripId,
+  }) {
+    final student = requireApprovedStudent(studentId);
+    final trip = _trip(tripId);
+    _requireScheduled(trip, rollCall: false);
+    if (trip.collegeId != student.collegeId) {
+      throw const AppException(
+        'Esta viagem não atende à sua faculdade.',
+        code: 'forbidden',
+      );
+    }
+    final now = clock.nowUtc();
+    if (!now.isBefore(trip.boardingDeadlineUtc)) {
+      throw const AppException(
+        'O prazo de confirmação deste trecho foi encerrado.',
+        code: 'deadline',
+      );
+    }
+
+    final existing = _confirmationFor(tripId, studentId);
+    if (existing != null && existing.status == ConfirmationStatus.confirmed) {
+      return existing;
+    }
+    if (_confirmedCount(tripId) >= trip.seatLimit) {
+      throw const AppException(
+        'Limite de confirmações deste trecho foi atingido.',
+        code: 'capacity',
+      );
+    }
+    if (existing != null) {
+      final updated = existing.copyWith(
+        status: ConfirmationStatus.confirmed,
+        updatedAtUtc: now,
+        cancelledAtUtc: null,
+      );
+      _replaceConfirmation(updated);
+      _persist();
+      return updated;
+    }
+    final confirmation = Confirmation(
+      id: _newId('conf'),
+      tripId: tripId,
+      studentId: studentId,
+      status: ConfirmationStatus.confirmed,
+      createdAtUtc: now,
+      updatedAtUtc: now,
+    );
+    data.confirmations.add(confirmation);
+    _persist();
+    return confirmation;
+  }
+
+  Confirmation? cancelConfirmation({
+    required String studentId,
+    required String tripId,
+  }) {
+    requireApprovedStudent(studentId);
+    final trip = _trip(tripId);
+    _requireScheduled(trip, rollCall: false);
+    final now = clock.nowUtc();
+    if (!now.isBefore(trip.boardingDeadlineUtc)) {
+      throw const AppException(
+        'O prazo para cancelar este trecho foi encerrado.',
+        code: 'deadline',
+      );
+    }
+    final existing = _confirmationFor(tripId, studentId);
+    if (existing == null || existing.status == ConfirmationStatus.cancelled) {
+      return existing;
+    }
+    final updated = existing.copyWith(
+      status: ConfirmationStatus.cancelled,
+      updatedAtUtc: now,
+      cancelledAtUtc: now,
+    );
+    _replaceConfirmation(updated);
+    _persist();
+    return updated;
+  }
+
+  List<StudentHistoryEntry> studentHistory({
+    required String requesterId,
+    required String studentId,
+  }) {
+    final requester = _userById(requesterId);
+    if (requesterId != studentId && !_isActiveAdmin(requester)) {
+      throw const AppException(
+        'Histórico disponível apenas para o titular e a administração.',
+        code: 'forbidden',
+      );
+    }
+    final student = _userById(studentId);
+    if (student.role != UserRole.student) {
+      throw const AppException(
+        'Histórico disponível apenas para estudantes.',
+        code: 'forbidden',
+      );
+    }
+    final entries = <StudentHistoryEntry>[];
+    for (final confirmation in data.confirmations) {
+      if (confirmation.studentId != studentId) continue;
+      final trip = data.trips.firstWhere(
+        (item) => item.id == confirmation.tripId,
+        orElse: () => throw const AppException(
+          'Viagem do histórico não encontrada.',
+          code: 'not-found',
+        ),
+      );
+      entries.add(
+        StudentHistoryEntry(
+          trip: trip,
+          confirmation: confirmation,
+          attendance: _attendanceFor(trip.id, studentId),
+          routeName: _routeName(trip.routeId),
+        ),
+      );
+    }
+    entries.sort((a, b) {
+      final byDate = b.trip.serviceDate.compareTo(a.trip.serviceDate);
+      if (byDate != 0) return byDate;
+      return b.trip.boardingDeadlineUtc.compareTo(a.trip.boardingDeadlineUtc);
+    });
+    return entries;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Motorista e chamada
+  // ---------------------------------------------------------------------------
+
+  Driver _driverForUser(String userId) {
+    final user = _userById(userId);
+    if (user.role != UserRole.driver || user.status != AccountStatus.approved) {
+      throw const AppException(
+        'Acesso restrito a motoristas ativos.',
+        code: 'forbidden',
+      );
+    }
+    final driverId = user.driverId;
+    if (driverId == null) {
+      throw const AppException(
+        'Motorista sem vínculo operacional.',
+        code: 'forbidden',
+      );
+    }
+    final driver = data.drivers.firstWhere(
+      (item) => item.id == driverId,
+      orElse: () => throw const AppException(
+        'Motorista não encontrado.',
+        code: 'not-found',
+      ),
+    );
+    if (!driver.active) {
+      throw const AppException('Motorista inativo.', code: 'forbidden');
+    }
+    return driver;
+  }
+
+  List<Trip> driverTrips(String driverUserId) {
+    final driver = _driverForUser(driverUserId);
+    final today = isoDate(toBahia(clock.nowUtc()));
+    return data.trips
+        .where(
+          (trip) =>
+              trip.driverId == driver.id &&
+              trip.serviceDate.compareTo(today) >= 0,
+        )
+        .toList()
+      ..sort((a, b) {
+        final byDate = a.serviceDate.compareTo(b.serviceDate);
+        if (byDate != 0) return byDate;
+        return a.boardingDeadlineUtc.compareTo(b.boardingDeadlineUtc);
+      });
+  }
+
+  Trip tripForDriver({required String driverUserId, required String tripId}) {
+    final driver = _driverForUser(driverUserId);
+    final trip = _trip(tripId);
+    if (trip.driverId != driver.id) {
+      throw const AppException(
+        'Viagem não atribuída a este motorista.',
+        code: 'forbidden',
+      );
+    }
+    return trip;
+  }
+
+  /// Contato do motorista com finalidade operacional: liberado ao estudante
+  /// aprovado atendido pela viagem, ao próprio motorista e à administração.
+  Driver tripDriverContact({
+    required String requesterId,
+    required String tripId,
+  }) {
+    final trip = _requireTripParticipant(requesterId, tripId);
+    return data.drivers.firstWhere(
+      (item) => item.id == trip.driverId,
+      orElse: () => throw const AppException(
+        'Motorista não encontrado.',
+        code: 'not-found',
+      ),
+    );
+  }
+
+  List<BoardingEntry> boardingList({
+    required String driverUserId,
+    required String tripId,
+  }) {
+    tripForDriver(driverUserId: driverUserId, tripId: tripId);
+    final entries = <BoardingEntry>[];
+    for (final confirmation in data.confirmations) {
+      if (confirmation.tripId != tripId ||
+          confirmation.status != ConfirmationStatus.confirmed) {
+        continue;
+      }
+      final student = _userById(confirmation.studentId);
+      final attendance = _attendanceFor(tripId, confirmation.studentId);
+      entries.add(
+        BoardingEntry(
+          studentId: student.id,
+          name: student.name,
+          confirmedAtUtc: confirmation.createdAtUtc,
+          attendanceStatus: attendance?.status ?? AttendanceStatus.notChecked,
+          attendanceUpdatedAtUtc: attendance?.updatedAtUtc,
+          attendanceNote: attendance?.note,
+        ),
+      );
+    }
+    entries.sort(
+      (a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()),
+    );
+    return entries;
+  }
+
+  RollCall openRollCall({
+    required String driverUserId,
+    required String tripId,
+  }) {
+    final driver = _driverForUser(driverUserId);
+    final trip = _trip(tripId);
+    if (trip.driverId != driver.id) {
+      throw const AppException(
+        'Viagem não atribuída a este motorista.',
+        code: 'forbidden',
+      );
+    }
+    _requireScheduled(trip, rollCall: true);
+    final existing = _rollCallFor(tripId);
+    if (existing != null) {
+      if (existing.status == RollCallStatus.closed) {
+        throw const AppException(
+          'A chamada desta viagem já foi encerrada.',
+          code: 'roll-call-closed',
+        );
+      }
+      if (existing.status == RollCallStatus.open) return existing;
+    }
+    final now = clock.nowUtc();
+    final rollCall = RollCall(
+      id: existing?.id ?? _newId('call'),
+      tripId: tripId,
+      status: RollCallStatus.open,
+      openedAtUtc: now,
+      openedBy: driverUserId,
+    );
+    if (existing == null) {
+      data.rollCalls.add(rollCall);
+    } else {
+      _replaceRollCall(rollCall);
+    }
+    _persist();
+    return rollCall;
+  }
+
+  void markAttendance({
+    required String driverUserId,
+    required String tripId,
+    required String studentId,
+    required AttendanceStatus status,
+  }) {
+    if (status == AttendanceStatus.notChecked) {
+      throw const AppException(
+        'Escolha presente ou falta.',
+        code: 'validation',
+      );
+    }
+    final driver = _driverForUser(driverUserId);
+    final trip = _trip(tripId);
+    if (trip.driverId != driver.id) {
+      throw const AppException(
+        'Viagem não atribuída a este motorista.',
+        code: 'forbidden',
+      );
+    }
+    _requireScheduled(trip, rollCall: true);
+    final rollCall = _rollCallFor(tripId);
+    if (rollCall == null || rollCall.status != RollCallStatus.open) {
+      throw const AppException(
+        'Abra a chamada antes de registrar presença.',
+        code: 'roll-call-closed',
+      );
+    }
+    final confirmation = _confirmationFor(tripId, studentId);
+    if (confirmation == null ||
+        confirmation.status != ConfirmationStatus.confirmed) {
+      throw const AppException(
+        'Estudante não está confirmado nesta viagem.',
+        code: 'not-confirmed',
+      );
+    }
+    _upsertAttendance(
+      tripId: tripId,
+      studentId: studentId,
+      status: status,
+      updatedBy: driverUserId,
+      note: null,
+    );
+    _persist();
+  }
+
+  void closeRollCall({required String driverUserId, required String tripId}) {
+    final driver = _driverForUser(driverUserId);
+    final trip = _trip(tripId);
+    if (trip.driverId != driver.id) {
+      throw const AppException(
+        'Viagem não atribuída a este motorista.',
+        code: 'forbidden',
+      );
+    }
+    _requireScheduled(trip, rollCall: true);
+    final rollCall = _rollCallFor(tripId);
+    if (rollCall == null || rollCall.status != RollCallStatus.open) {
+      throw const AppException(
+        'A chamada não está aberta.',
+        code: 'invalid-state',
+      );
+    }
+    final pending = boardingList(
+      driverUserId: driverUserId,
+      tripId: tripId,
+    ).where((entry) => entry.attendanceStatus == AttendanceStatus.notChecked);
+    if (pending.isNotEmpty) {
+      throw AppException(
+        'Resolva ${pending.length} participante(s) sem conferência antes de '
+        'encerrar a chamada: ${pending.map((item) => item.name).join(', ')}.',
+        code: 'pending-attendance',
+      );
+    }
+    _replaceRollCall(
+      rollCall.copyWith(
+        status: RollCallStatus.closed,
+        closedAtUtc: clock.nowUtc(),
+        closedBy: driverUserId,
+      ),
+    );
+    // Chamada encerrada = ônibus partiu: a viagem fica concluída.
+    data.trips[data.trips.indexOf(trip)] = trip.copyWith(
+      status: TripStatus.completed,
+    );
+    _persist();
+  }
+
+  /// Bloqueia o fluxo normal (confirmações e chamada) fora de viagens
+  /// programadas. O histórico é preservado em qualquer caso.
+  void _requireScheduled(Trip trip, {required bool rollCall}) {
+    switch (trip.status) {
+      case TripStatus.scheduled:
+        return;
+      case TripStatus.cancelled:
+        throw AppException(
+          rollCall
+              ? 'Viagem cancelada: chamada indisponível.'
+              : 'Viagem cancelada: alterações bloqueadas.',
+          code: 'trip-cancelled',
+        );
+      case TripStatus.completed:
+        throw AppException(
+          rollCall
+              ? 'A chamada desta viagem já foi encerrada.'
+              : 'Viagem concluída: alterações bloqueadas.',
+          code: rollCall ? 'roll-call-closed' : 'trip-completed',
+        );
+    }
+  }
+
+  void adminCorrectAttendance({
+    required String adminId,
+    required String tripId,
+    required String studentId,
+    required AttendanceStatus status,
+    required String reason,
+  }) {
+    final admin = requireAdmin(adminId);
+    if (status == AttendanceStatus.notChecked) {
+      throw const AppException(
+        'Escolha presente ou falta.',
+        code: 'validation',
+      );
+    }
+    if (reason.trim().length < 5) {
+      throw const AppException(
+        'Informe o motivo da correção (mínimo 5 caracteres).',
+        code: 'validation',
+      );
+    }
+    final trip = _trip(tripId);
+    final confirmation = _confirmationFor(tripId, studentId);
+    if (confirmation == null ||
+        confirmation.status != ConfirmationStatus.confirmed) {
+      throw const AppException(
+        'Estudante não está confirmado nesta viagem.',
+        code: 'not-confirmed',
+      );
+    }
+    final previous = _attendanceFor(tripId, studentId)?.status;
+    _upsertAttendance(
+      tripId: tripId,
+      studentId: studentId,
+      status: status,
+      updatedBy: adminId,
+      note: reason.trim(),
+    );
+    _audit(
+      actor: admin,
+      action: 'Corrigir presença',
+      entity: 'viagem',
+      entityId: trip.id,
+      details:
+          '${_userById(studentId).name}: '
+          '${previous?.label ?? 'sem registro'} → ${status.label}. '
+          'Motivo: ${reason.trim()}',
+    );
+    _persist();
+  }
+
+  // ---------------------------------------------------------------------------
+  // Administração
+  // ---------------------------------------------------------------------------
+
+  College _college(String id) => data.colleges.firstWhere(
+    (item) => item.id == id,
+    orElse: () => throw const AppException(
+      'Faculdade não encontrada.',
+      code: 'not-found',
+    ),
+  );
+
+  Trip _trip(String id) => data.trips.firstWhere(
+    (item) => item.id == id,
+    orElse: () =>
+        throw const AppException('Viagem não encontrada.', code: 'not-found'),
+  );
+
+  College saveCollege({
+    required String adminId,
+    String? id,
+    required String name,
+    required String city,
+    bool active = true,
+  }) {
+    final admin = requireAdmin(adminId);
+    if (name.trim().length < 3 || city.trim().length < 2) {
+      throw const AppException(
+        'Informe nome e cidade da faculdade.',
+        code: 'validation',
+      );
+    }
+    if (id == null) {
+      final college = College(
+        id: _newId('college'),
+        name: name.trim(),
+        city: city.trim(),
+        active: active,
+      );
+      data.colleges.add(college);
+      _audit(
+        actor: admin,
+        action: 'Criar faculdade',
+        entity: 'faculdade',
+        entityId: college.id,
+        details: college.name,
+      );
+      _persist();
+      return college;
+    }
+    final current = _college(id);
+    final updated = current.copyWith(
+      name: name.trim(),
+      city: city.trim(),
+      active: active,
+    );
+    data.colleges[data.colleges.indexOf(current)] = updated;
+    _audit(
+      actor: admin,
+      action: 'Atualizar faculdade',
+      entity: 'faculdade',
+      entityId: id,
+      details: updated.name,
+    );
+    _persist();
+    return updated;
+  }
+
+  Bus saveBus({
+    required String adminId,
+    String? id,
+    required String plate,
+    required String model,
+    required int capacity,
+    bool active = true,
+  }) {
+    final admin = requireAdmin(adminId);
+    if (plate.trim().length < 5 || model.trim().length < 2 || capacity <= 0) {
+      throw const AppException(
+        'Informe placa, modelo e capacidade válidos.',
+        code: 'validation',
+      );
+    }
+    if (id == null) {
+      final bus = Bus(
+        id: _newId('bus'),
+        plate: plate.trim().toUpperCase(),
+        model: model.trim(),
+        capacity: capacity,
+        active: active,
+      );
+      data.buses.add(bus);
+      _audit(
+        actor: admin,
+        action: 'Criar ônibus',
+        entity: 'onibus',
+        entityId: bus.id,
+        details: '${bus.plate} · ${bus.model}',
+      );
+      _persist();
+      return bus;
+    }
+    final current = data.buses.firstWhere(
+      (item) => item.id == id,
+      orElse: () =>
+          throw const AppException('Ônibus não encontrado.', code: 'not-found'),
+    );
+    final updated = current.copyWith(
+      plate: plate.trim().toUpperCase(),
+      model: model.trim(),
+      capacity: capacity,
+      active: active,
+    );
+    data.buses[data.buses.indexOf(current)] = updated;
+    _audit(
+      actor: admin,
+      action: 'Atualizar ônibus',
+      entity: 'onibus',
+      entityId: id,
+      details: '${updated.plate} · ${updated.model}',
+    );
+    _persist();
+    return updated;
+  }
+
+  Driver createDriver({
+    required String adminId,
+    required String name,
+    required String phone,
+    required String license,
+    required String email,
+    required String password,
+    bool active = true,
+  }) {
+    final admin = requireAdmin(adminId);
+    final cleanEmail = email.trim().toLowerCase();
+    if (name.trim().length < 3 || license.trim().length < 3) {
+      throw const AppException(
+        'Informe nome e CNH do motorista.',
+        code: 'validation',
+      );
+    }
+    if (!_emailPattern.hasMatch(cleanEmail)) {
+      throw const AppException('Informe um e-mail válido.', code: 'validation');
+    }
+    if (password.length < 6) {
+      throw const AppException(
+        'A senha deve ter pelo menos 6 caracteres.',
+        code: 'validation',
+      );
+    }
+    if (data.users.any((user) => user.email == cleanEmail)) {
+      throw const AppException(
+        'Já existe uma conta com este e-mail.',
+        code: 'email-in-use',
+      );
+    }
+    final now = clock.nowUtc();
+    final salt = newSalt();
+    final driver = Driver(
+      id: _newId('driver'),
+      name: name.trim(),
+      phone: phone.trim(),
+      license: license.trim(),
+      active: active,
+    );
+    final user = UserAccount(
+      id: _newId('user'),
+      name: driver.name,
+      email: cleanEmail,
+      phone: driver.phone,
+      passwordSalt: salt,
+      passwordHash: hashPassword(password, salt),
+      role: UserRole.driver,
+      status: AccountStatus.approved,
+      driverId: driver.id,
+      createdAtUtc: now,
+      updatedAtUtc: now,
+      reviewedBy: admin.id,
+      reviewedAtUtc: now,
+    );
+    data.drivers.add(driver);
+    data.users.add(user);
+    data.drivers[data.drivers.length - 1] = driver.copyWith(userId: user.id);
+    _audit(
+      actor: admin,
+      action: 'Criar motorista',
+      entity: 'motorista',
+      entityId: driver.id,
+      details: '${driver.name} · $cleanEmail',
+    );
+    _persist();
+    return data.drivers.last;
+  }
+
+  Driver saveDriver({
+    required String adminId,
+    required String driverId,
+    required String name,
+    required String phone,
+    required String license,
+    required bool active,
+  }) {
+    final admin = requireAdmin(adminId);
+    if (name.trim().length < 3 || license.trim().length < 3) {
+      throw const AppException(
+        'Informe nome e CNH do motorista.',
+        code: 'validation',
+      );
+    }
+    final driver = data.drivers.firstWhere(
+      (item) => item.id == driverId,
+      orElse: () => throw const AppException(
+        'Motorista não encontrado.',
+        code: 'not-found',
+      ),
+    );
+    final updated = driver.copyWith(
+      name: name.trim(),
+      phone: phone.trim(),
+      license: license.trim(),
+      active: active,
+    );
+    data.drivers[data.drivers.indexOf(driver)] = updated;
+    final userIndex = data.users.indexWhere(
+      (user) => user.driverId == driverId,
+    );
+    if (userIndex >= 0) {
+      data.users[userIndex] = data.users[userIndex].copyWith(
+        name: updated.name,
+        phone: updated.phone,
+        status: active ? AccountStatus.approved : AccountStatus.rejected,
+        updatedAtUtc: clock.nowUtc(),
+      );
+    }
+    _audit(
+      actor: admin,
+      action: 'Atualizar motorista',
+      entity: 'motorista',
+      entityId: driverId,
+      details: updated.name,
+    );
+    _persist();
+    return updated;
+  }
+
+  BusRoute saveRoute({
+    required String adminId,
+    String? id,
+    required String name,
+    required String origin,
+    required String destination,
+    required String collegeId,
+    required List<Stop> stops,
+    bool active = true,
+  }) {
+    final admin = requireAdmin(adminId);
+    if (name.trim().length < 3 ||
+        origin.trim().isEmpty ||
+        destination.trim().isEmpty) {
+      throw const AppException(
+        'Informe nome, origem e destino da rota.',
+        code: 'validation',
+      );
+    }
+    _college(collegeId);
+    if (stops.isEmpty) {
+      throw const AppException(
+        'Adicione pelo menos um ponto de embarque.',
+        code: 'validation',
+      );
+    }
+    final normalizedStops = <Stop>[];
+    for (var i = 0; i < stops.length; i++) {
+      if (stops[i].name.trim().isEmpty) {
+        throw const AppException(
+          'Todos os pontos precisam de nome.',
+          code: 'validation',
+        );
+      }
+      normalizedStops.add(
+        Stop(
+          id: stops[i].id,
+          name: stops[i].name.trim(),
+          order: i + 1,
+          time: stops[i].time,
+        ),
+      );
+    }
+    if (id == null) {
+      final route = BusRoute(
+        id: _newId('route'),
+        name: name.trim(),
+        origin: origin.trim(),
+        destination: destination.trim(),
+        collegeId: collegeId,
+        stops: normalizedStops,
+        active: active,
+      );
+      data.routes.add(route);
+      _audit(
+        actor: admin,
+        action: 'Criar rota',
+        entity: 'rota',
+        entityId: route.id,
+        details: route.name,
+      );
+      _persist();
+      return route;
+    }
+    final current = data.routes.firstWhere(
+      (item) => item.id == id,
+      orElse: () =>
+          throw const AppException('Rota não encontrada.', code: 'not-found'),
+    );
+    final updated = current.copyWith(
+      name: name.trim(),
+      origin: origin.trim(),
+      destination: destination.trim(),
+      collegeId: collegeId,
+      stops: normalizedStops,
+      active: active,
+    );
+    data.routes[data.routes.indexOf(current)] = updated;
+    _audit(
+      actor: admin,
+      action: 'Atualizar rota',
+      entity: 'rota',
+      entityId: id,
+      details: updated.name,
+    );
+    _persist();
+    return updated;
+  }
+
+  Trip saveTrip({
+    required String adminId,
+    String? id,
+    required String serviceDate,
+    required TripDirection direction,
+    required String routeId,
+    required String departureTime,
+    required String deadlineTime,
+    required String busId,
+    required String driverId,
+    required int seatLimit,
+    String? notes,
+  }) {
+    final admin = requireAdmin(adminId);
+    final route = data.routes.firstWhere(
+      (item) => item.id == routeId,
+      orElse: () =>
+          throw const AppException('Rota não encontrada.', code: 'not-found'),
+    );
+    final bus = data.buses.firstWhere(
+      (item) => item.id == busId,
+      orElse: () =>
+          throw const AppException('Ônibus não encontrado.', code: 'not-found'),
+    );
+    final driver = data.drivers.firstWhere(
+      (item) => item.id == driverId,
+      orElse: () => throw const AppException(
+        'Motorista não encontrado.',
+        code: 'not-found',
+      ),
+    );
+    if (!bus.active || !driver.active) {
+      throw const AppException(
+        'Ônibus e motorista precisam estar ativos.',
+        code: 'validation',
+      );
+    }
+    if (seatLimit <= 0 || seatLimit > bus.capacity) {
+      throw AppException(
+        'O limite deve ficar entre 1 e ${bus.capacity} lugares.',
+        code: 'validation',
+      );
+    }
+    final deadlineUtc = serviceDateTimeToUtc(serviceDate, deadlineTime);
+    final departureUtc = serviceDateTimeToUtc(serviceDate, departureTime);
+    if (!deadlineUtc.isBefore(departureUtc)) {
+      throw const AppException(
+        'O limite de confirmação deve ser anterior à saída.',
+        code: 'validation',
+      );
+    }
+
+    if (id == null) {
+      final trip = Trip(
+        id: _newId('trip'),
+        serviceDate: serviceDate,
+        direction: direction,
+        routeId: routeId,
+        collegeId: route.collegeId,
+        departureTime: departureTime,
+        boardingDeadlineUtc: deadlineUtc,
+        busId: busId,
+        driverId: driverId,
+        seatLimit: seatLimit,
+        notes: notes?.trim().isEmpty ?? true ? null : notes!.trim(),
+        createdAtUtc: clock.nowUtc(),
+      );
+      data.trips.add(trip);
+      _audit(
+        actor: admin,
+        action: 'Criar viagem',
+        entity: 'viagem',
+        entityId: trip.id,
+        details:
+            '${direction.label} ${formatServiceDate(serviceDate)} '
+            '$departureTime · ${route.name}',
+      );
+      _persist();
+      return trip;
+    }
+
+    final current = _trip(id);
+    if (current.status != TripStatus.scheduled) {
+      throw const AppException(
+        'Viagens canceladas preservam o histórico e não podem ser editadas.',
+        code: 'invalid-state',
+      );
+    }
+    final updated = current.copyWith(
+      serviceDate: serviceDate,
+      direction: direction,
+      routeId: routeId,
+      collegeId: route.collegeId,
+      departureTime: departureTime,
+      boardingDeadlineUtc: deadlineUtc,
+      busId: busId,
+      driverId: driverId,
+      seatLimit: seatLimit,
+      notes: notes?.trim().isEmpty ?? true ? null : notes!.trim(),
+    );
+    data.trips[data.trips.indexOf(current)] = updated;
+    _audit(
+      actor: admin,
+      action: 'Atualizar viagem',
+      entity: 'viagem',
+      entityId: id,
+      details:
+          '${direction.label} ${formatServiceDate(serviceDate)} $departureTime',
+    );
+    _persist();
+    return updated;
+  }
+
+  Trip cancelTrip({
+    required String adminId,
+    required String tripId,
+    required String reason,
+  }) {
+    final admin = requireAdmin(adminId);
+    if (reason.trim().length < 5) {
+      throw const AppException(
+        'Informe o motivo do cancelamento (mínimo 5 caracteres).',
+        code: 'validation',
+      );
+    }
+    final trip = _trip(tripId);
+    if (trip.status != TripStatus.scheduled) {
+      throw const AppException(
+        'Apenas viagens programadas podem ser canceladas.',
+        code: 'invalid-state',
+      );
+    }
+    final updated = trip.copyWith(status: TripStatus.cancelled);
+    data.trips[data.trips.indexOf(trip)] = updated;
+    _audit(
+      actor: admin,
+      action: 'Cancelar viagem',
+      entity: 'viagem',
+      entityId: tripId,
+      details:
+          '${trip.direction.label} ${formatServiceDate(trip.serviceDate)}: '
+          '${reason.trim()}',
+    );
+    _persist();
+    return updated;
+  }
+
+  Notice publishNotice({
+    required String adminId,
+    required String title,
+    required String body,
+    required NoticeAudience audience,
+    String? collegeId,
+  }) {
+    final admin = requireAdmin(adminId);
+    if (title.trim().length < 3 || body.trim().length < 5) {
+      throw const AppException(
+        'Informe título e mensagem do aviso.',
+        code: 'validation',
+      );
+    }
+    final notice = Notice(
+      id: _newId('notice'),
+      title: title.trim(),
+      body: body.trim(),
+      authorId: adminId,
+      publishedAtUtc: clock.nowUtc(),
+      audience: audience,
+      collegeId: collegeId,
+    );
+    data.notices.add(notice);
+    _audit(
+      actor: admin,
+      action: 'Publicar aviso',
+      entity: 'aviso',
+      entityId: notice.id,
+      details: notice.title,
+    );
+    _persist();
+    return notice;
+  }
+
+  Notice updateNotice({
+    required String adminId,
+    required String noticeId,
+    required String title,
+    required String body,
+    required NoticeAudience audience,
+    String? collegeId,
+    bool active = true,
+  }) {
+    final admin = requireAdmin(adminId);
+    final notice = data.notices.firstWhere(
+      (item) => item.id == noticeId,
+      orElse: () =>
+          throw const AppException('Aviso não encontrado.', code: 'not-found'),
+    );
+    if (title.trim().length < 3 || body.trim().length < 5) {
+      throw const AppException(
+        'Informe título e mensagem do aviso.',
+        code: 'validation',
+      );
+    }
+    final updated = notice.copyWith(
+      title: title.trim(),
+      body: body.trim(),
+      audience: audience,
+      collegeId: collegeId,
+      active: active,
+    );
+    data.notices[data.notices.indexOf(notice)] = updated;
+    _audit(
+      actor: admin,
+      action: 'Atualizar aviso',
+      entity: 'aviso',
+      entityId: noticeId,
+      details: updated.title,
+    );
+    _persist();
+    return updated;
+  }
+
+  List<Notice> noticesFor(UserAccount user) {
+    final notices = data.notices.where((notice) {
+      if (!notice.active) return false;
+      if (notice.collegeId != null && notice.collegeId != user.collegeId) {
+        return false;
+      }
+      return switch (notice.audience) {
+        NoticeAudience.all => true,
+        NoticeAudience.students => user.role == UserRole.student,
+        NoticeAudience.drivers => user.role == UserRole.driver,
+      };
+    }).toList()..sort((a, b) => b.publishedAtUtc.compareTo(a.publishedAtUtc));
+    return notices;
+  }
+
+  List<AuditEntry> auditEntries(String adminId) {
+    requireAdmin(adminId);
+    return data.audit.toList()..sort((a, b) => b.atUtc.compareTo(a.atUtc));
+  }
+
+  DashboardStats dashboardStats(String adminId) {
+    requireAdmin(adminId);
+    final today = isoDate(toBahia(clock.nowUtc()));
+    final students = data.users.where((u) => u.role == UserRole.student);
+    final todaysTrips = data.trips.where(
+      (trip) =>
+          trip.serviceDate == today && trip.status == TripStatus.scheduled,
+    );
+    var confirmedOutbound = 0;
+    var confirmedInbound = 0;
+    var present = 0;
+    var absent = 0;
+    for (final trip in todaysTrips) {
+      final count = _confirmedCount(trip.id);
+      if (trip.direction == TripDirection.outbound) {
+        confirmedOutbound += count;
+      } else {
+        confirmedInbound += count;
+      }
+      for (final attendance in data.attendances.where(
+        (item) => item.tripId == trip.id,
+      )) {
+        if (attendance.status == AttendanceStatus.present) present++;
+        if (attendance.status == AttendanceStatus.absent) absent++;
+      }
+    }
+    return DashboardStats(
+      totalStudents: students.length,
+      pendingStudents: students
+          .where((u) => u.status == AccountStatus.pending)
+          .length,
+      approvedStudents: students
+          .where((u) => u.status == AccountStatus.approved)
+          .length,
+      confirmedOutbound: confirmedOutbound,
+      confirmedInbound: confirmedInbound,
+      presentToday: present,
+      absentToday: absent,
+    );
+  }
+
+  List<StudentHistoryEntry> tripReport({
+    required String adminId,
+    required String tripId,
+  }) {
+    requireAdmin(adminId);
+    final trip = _trip(tripId);
+    final entries = <StudentHistoryEntry>[];
+    for (final confirmation in data.confirmations) {
+      if (confirmation.tripId != tripId) continue;
+      entries.add(
+        StudentHistoryEntry(
+          trip: trip,
+          confirmation: confirmation,
+          attendance: _attendanceFor(tripId, confirmation.studentId),
+          routeName: _routeName(trip.routeId),
+        ),
+      );
+    }
+    entries.sort((a, b) {
+      final nameA = _userById(a.confirmation.studentId).name;
+      final nameB = _userById(b.confirmation.studentId).name;
+      return nameA.toLowerCase().compareTo(nameB.toLowerCase());
+    });
+    return entries;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Internos
+  // ---------------------------------------------------------------------------
+
+  // ---------------------------------------------------------------------------
+  // Leituras com permissão (a interface não acessa [data] diretamente)
+  // ---------------------------------------------------------------------------
+
+  /// Libera a viagem para o admin, o motorista atribuído e o estudante
+  /// aprovado da faculdade atendida.
+  Trip _requireTripParticipant(String requesterId, String tripId) {
+    final requester = _userById(requesterId);
+    final trip = _trip(tripId);
+    final allowed = switch (requester.role) {
+      UserRole.admin => _isActiveAdmin(requester),
+      UserRole.driver =>
+        requester.status == AccountStatus.approved &&
+            requester.driverId == trip.driverId,
+      UserRole.student =>
+        requester.status == AccountStatus.approved &&
+            requester.collegeId == trip.collegeId,
+    };
+    if (!allowed) {
+      throw const AppException(
+        'Viagem disponível apenas para quem participa dela.',
+        code: 'forbidden',
+      );
+    }
+    return trip;
+  }
+
+  /// Dados de uma viagem com as referências resolvidas (rota, ônibus,
+  /// faculdade e contato do motorista), para quem participa dela.
+  TripInfo tripInfo({required String requesterId, required String tripId}) {
+    final trip = _requireTripParticipant(requesterId, tripId);
+    T? find<T>(List<T> items, bool Function(T) test) {
+      for (final item in items) {
+        if (test(item)) return item;
+      }
+      return null;
+    }
+
+    return TripInfo(
+      trip: trip,
+      route: find(data.routes, (item) => item.id == trip.routeId),
+      bus: find(data.buses, (item) => item.id == trip.busId),
+      college: find(data.colleges, (item) => item.id == trip.collegeId),
+      driver: find(data.drivers, (item) => item.id == trip.driverId),
+      confirmedCount: _confirmedCount(trip.id),
+      rollCall: _rollCallFor(trip.id),
+    );
+  }
+
+  /// Cadastros completos para as telas administrativas.
+  AdminCatalog adminCatalog(String adminId) {
+    requireAdmin(adminId);
+    return AdminCatalog(
+      colleges: List.unmodifiable(data.colleges),
+      buses: List.unmodifiable(data.buses),
+      drivers: List.unmodifiable(data.drivers),
+      routes: List.unmodifiable(data.routes),
+      trips: List.unmodifiable(data.trips),
+      users: List.unmodifiable(data.users),
+      notices: List.unmodifiable(data.notices),
+    );
+  }
+
+  /// Faculdades ativas, para o cadastro público.
+  List<College> publicColleges() =>
+      List.unmodifiable(data.colleges.where((college) => college.active));
+
+  /// Faculdade vinculada ao próprio usuário (qualquer status).
+  College? ownCollege(String userId) {
+    final user = _userById(userId);
+    for (final college in data.colleges) {
+      if (college.id == user.collegeId) return college;
+    }
+    return null;
+  }
+
+  /// Ficha operacional do próprio motorista.
+  Driver? ownDriverProfile(String userId) {
+    final user = _userById(userId);
+    for (final driver in data.drivers) {
+      if (driver.id == user.driverId) return driver;
+    }
+    return null;
+  }
+
+  /// Nomes dos autores dos avisos visíveis ao usuário — e nada além disso.
+  Map<String, String> noticeAuthorNames(UserAccount user) {
+    final authorIds = noticesFor(user).map((notice) => notice.authorId).toSet();
+    return {
+      for (final account in data.users)
+        if (authorIds.contains(account.id)) account.id: account.name,
+    };
+  }
+
+  /// Contas fictícias exibidas na tela de login. Só existe em builds de
+  /// desenvolvimento; em release devolve lista vazia.
+  List<UserAccount> demoAccounts() {
+    var debug = false;
+    assert(debug = true);
+    if (!debug) return const [];
+    return List.unmodifiable(
+      data.users.where((user) => user.email.endsWith('@unitransporte.demo')),
+    );
+  }
+
+  String? _routeName(String routeId) {
+    for (final route in data.routes) {
+      if (route.id == routeId) return route.name;
+    }
+    return null;
+  }
+
+  void _replaceUser(UserAccount user) {
+    final index = data.users.indexWhere((item) => item.id == user.id);
+    if (index < 0) {
+      throw const AppException('Usuário não encontrado.', code: 'not-found');
+    }
+    data.users[index] = user;
+  }
+
+  void _replaceConfirmation(Confirmation confirmation) {
+    final index = data.confirmations.indexWhere(
+      (item) => item.id == confirmation.id,
+    );
+    data.confirmations[index] = confirmation;
+  }
+
+  void _replaceRollCall(RollCall rollCall) {
+    final index = data.rollCalls.indexWhere((item) => item.id == rollCall.id);
+    if (index < 0) {
+      data.rollCalls.add(rollCall);
+    } else {
+      data.rollCalls[index] = rollCall;
+    }
+  }
+
+  void _upsertAttendance({
+    required String tripId,
+    required String studentId,
+    required AttendanceStatus status,
+    required String updatedBy,
+    String? note,
+  }) {
+    final now = clock.nowUtc();
+    final index = data.attendances.indexWhere(
+      (item) => item.tripId == tripId && item.studentId == studentId,
+    );
+    if (index < 0) {
+      data.attendances.add(
+        Attendance(
+          id: _newId('att'),
+          tripId: tripId,
+          studentId: studentId,
+          status: status,
+          updatedAtUtc: now,
+          updatedBy: updatedBy,
+          note: note,
+        ),
+      );
+    } else {
+      data.attendances[index] = data.attendances[index].copyWith(
+        status: status,
+        updatedAtUtc: now,
+        updatedBy: updatedBy,
+        note: note,
+      );
+    }
+  }
+
+  void _audit({
+    required UserAccount actor,
+    required String action,
+    required String entity,
+    required String entityId,
+    String? details,
+  }) {
+    data.audit.add(
+      AuditEntry(
+        id: _newId('audit'),
+        actorId: actor.id,
+        actorName: actor.name,
+        action: action,
+        entity: entity,
+        entityId: entityId,
+        atUtc: clock.nowUtc(),
+        details: details,
+      ),
+    );
+  }
+}
+
+class StudentTripStatus {
+  const StudentTripStatus({
+    required this.confirmation,
+    required this.attendance,
+  });
+
+  final Confirmation? confirmation;
+  final Attendance? attendance;
+
+  bool get isConfirmed => confirmation?.status == ConfirmationStatus.confirmed;
+}
+
+class TripInfo {
+  const TripInfo({
+    required this.trip,
+    required this.route,
+    required this.bus,
+    required this.college,
+    required this.driver,
+    required this.confirmedCount,
+    required this.rollCall,
+  });
+
+  final Trip trip;
+  final BusRoute? route;
+  final Bus? bus;
+  final College? college;
+  final Driver? driver;
+  final int confirmedCount;
+  final RollCall? rollCall;
+}
+
+class AdminCatalog {
+  const AdminCatalog({
+    required this.colleges,
+    required this.buses,
+    required this.drivers,
+    required this.routes,
+    required this.trips,
+    required this.users,
+    required this.notices,
+  });
+
+  final List<College> colleges;
+  final List<Bus> buses;
+  final List<Driver> drivers;
+  final List<BusRoute> routes;
+  final List<Trip> trips;
+  final List<UserAccount> users;
+  final List<Notice> notices;
+}
+
+class StudentHistoryEntry {
+  const StudentHistoryEntry({
+    required this.trip,
+    required this.confirmation,
+    this.attendance,
+    this.routeName,
+  });
+
+  final Trip trip;
+  final Confirmation confirmation;
+  final Attendance? attendance;
+
+  /// Nome da rota no momento da consulta (o histórico não exige acesso
+  /// atual à viagem, que pode ser de outra faculdade ou estar cancelada).
+  final String? routeName;
+}
