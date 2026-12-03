@@ -54,10 +54,13 @@
     * https://docs.flutter.dev/platform-integration/web/initialization
   -->
   <script>
-    // O app guarda a sessão do Firebase Auth só em memória no navegador. Uma
-    // sessão salva por uma versão anterior seria restaurada antes da conexão
-    // com o Firebase Emulator e desviaria o login para o servidor real.
-    try { indexedDB.deleteDatabase('firebaseLocalStorageDb'); } catch (_) {}
+    // No Emulator Suite (localhost), o app guarda a sessão do Firebase Auth só
+    // em memória: uma sessão salva por uma versão anterior seria restaurada
+    // antes da conexão com o emulador e desviaria o login para o servidor real.
+    // No projeto da nuvem (outro domínio), a sessão é mantida ao recarregar.
+    if (location.hostname === 'localhost' || location.hostname === '127.0.0.1') {
+      try { indexedDB.deleteDatabase('firebaseLocalStorageDb'); } catch (_) {}
+    }
   </script>
   <script src="flutter_bootstrap.js" async></script>
 </body>

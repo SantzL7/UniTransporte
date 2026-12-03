@@ -31,6 +31,16 @@ abstract class AuthGateway {
   /// Envia o link de redefinição de senha para o e-mail.
   Future<void> sendPasswordReset(String email);
 
+  /// Indica se o e-mail da conta logada já foi verificado. No modo local,
+  /// sempre verdadeiro.
+  bool get emailVerified;
+
+  /// Envia (ou reenvia) o e-mail de verificação da conta logada.
+  Future<void> sendEmailVerification();
+
+  /// Recarrega a conta do provedor para conferir se o e-mail foi verificado.
+  Future<void> reloadAccount();
+
   /// Confirma a senha da conta logada (antes de uma ação irreversível).
   Future<void> verifyPassword(String email, String password);
 
@@ -92,6 +102,15 @@ class LocalAuthGateway implements AuthGateway {
   @override
   Future<void> verifyPassword(String email, String password) async =>
       backend.authenticate(email, password);
+
+  @override
+  bool get emailVerified => true;
+
+  @override
+  Future<void> sendEmailVerification() async {}
+
+  @override
+  Future<void> reloadAccount() async {}
 
   @override
   Future<void> deleteCurrentAccount() async {}

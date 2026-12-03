@@ -437,6 +437,16 @@ void main() {
       await _tap(tester, find.text('Abrir chamada'));
       await _tap(tester, find.text('Abrir chamada'));
       await checkGuidelines(tester);
+      // A barra de progresso tem rótulo para o leitor de tela.
+      final labels = tester
+          .widgetList<Semantics>(find.byType(Semantics))
+          .map((widget) => widget.properties.label)
+          .whereType<String>();
+      expect(
+        labels.any((label) => label.startsWith('Chamada: ')),
+        isTrue,
+        reason: 'barra de progresso sem rótulo',
+      );
       handle.dispose();
     });
 
@@ -444,6 +454,44 @@ void main() {
       final handle = tester.ensureSemantics();
       await _pumpApp(tester);
       await _signIn(tester, 'admin@unitransporte.demo', 'admin123');
+      await checkGuidelines(tester);
+      handle.dispose();
+    });
+
+    testWidgets('viagens e histórico do estudante', (tester) async {
+      final handle = tester.ensureSemantics();
+      await _pumpApp(tester);
+      await _signIn(tester, 'maria@unitransporte.demo', 'estudante123');
+      await _goTo(tester, 'Viagens');
+      await checkGuidelines(tester);
+      await _tap(tester, find.text('Histórico'));
+      await checkGuidelines(tester);
+      handle.dispose();
+    });
+
+    testWidgets('detalhe de viagem do estudante', (tester) async {
+      final handle = tester.ensureSemantics();
+      await _pumpApp(tester);
+      await _signIn(tester, 'maria@unitransporte.demo', 'estudante123');
+      await _goTo(tester, 'Viagens');
+      await _tap(
+        tester,
+        find.byWidgetPredicate(
+          (widget) => widget is StudentTripCard && widget.trip.id == _auroraIda,
+        ),
+      );
+      expect(find.textContaining('Pontos e horários'), findsOneWidget);
+      await checkGuidelines(tester);
+      handle.dispose();
+    });
+
+    testWidgets('aprovações e gestão da administração', (tester) async {
+      final handle = tester.ensureSemantics();
+      await _pumpApp(tester);
+      await _signIn(tester, 'admin@unitransporte.demo', 'admin123');
+      await _goTo(tester, 'Aprovações');
+      await checkGuidelines(tester);
+      await _goTo(tester, 'Gestão');
       await checkGuidelines(tester);
       handle.dispose();
     });
@@ -456,6 +504,26 @@ void main() {
       await _signIn(tester, 'maria@unitransporte.demo', 'estudante123');
       expect(tester.takeException(), isNull);
       await _goTo(tester, 'Perfil');
+      expect(tester.takeException(), isNull);
+      await _goTo(tester, 'Viagens');
+      expect(tester.takeException(), isNull);
+      await _tap(tester, find.text('Histórico'));
+      expect(tester.takeException(), isNull);
+      await _tap(tester, find.text('Próximas'));
+      expect(tester.takeException(), isNull);
+      await _tap(
+        tester,
+        _inTrip(_auroraIda, find.text('Ipirá → Faculdade Aurora')),
+      );
+      expect(tester.takeException(), isNull);
+      // Com texto ampliado, a seção de pontos fica abaixo da área visível:
+      // rola até ela, conferindo que nada estoura no caminho.
+      await tester.scrollUntilVisible(
+        find.textContaining('Pontos e horários'),
+        300,
+        scrollable: find.byType(Scrollable).last,
+      );
+      expect(find.textContaining('Pontos e horários'), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
   });

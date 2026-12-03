@@ -734,15 +734,23 @@ class RollCallScreen extends ConsumerWidget {
                 ),
                 if (entries.isNotEmpty) ...[
                   const SizedBox(height: 12),
-                  ClipRRect(
-                    borderRadius: BorderRadius.circular(8),
-                    child: LinearProgressIndicator(
-                      value: entries.isEmpty
-                          ? 0
-                          : (present + absent) / entries.length,
-                      minHeight: 8,
-                      backgroundColor:
-                          theme.colorScheme.surfaceContainerHighest,
+                  // O leitor de tela anuncia o progresso por extenso, em vez
+                  // do valor solto da barra ("100,").
+                  Semantics(
+                    label:
+                        'Chamada: ${present + absent} de ${entries.length} '
+                        'conferidos',
+                    excludeSemantics: true,
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(8),
+                      child: LinearProgressIndicator(
+                        value: entries.isEmpty
+                            ? 0
+                            : (present + absent) / entries.length,
+                        minHeight: 8,
+                        backgroundColor:
+                            theme.colorScheme.surfaceContainerHighest,
+                      ),
                     ),
                   ),
                 ],

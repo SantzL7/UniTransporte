@@ -19,7 +19,8 @@ Baseado nos requisitos e critérios de aceite do projeto. Legenda: `[x]` impleme
 - [x] Troca de senha no perfil e recuperação pelo Firebase Auth (link no emulador)
 - [x] Autenticação real com Firebase Auth (modo `BACKEND=firebase`), com sessão mantida ao reabrir o app
 - [x] Estudante exclui a própria conta e revoga o consentimento, confirmando a senha
-- [ ] Verificação de e-mail antes da aprovação
+- [x] Verificação de e-mail: link enviado no cadastro, com reenviar e "Já confirmei" no Perfil
+- [ ] Exigir o e-mail confirmado nas regras do servidor
 - [ ] Login federado (Google)
 
 ## 2. Estudante
@@ -90,7 +91,8 @@ Baseado nos requisitos e critérios de aceite do projeto. Legenda: `[x]` impleme
 - [x] Status com texto e ícone, além de cor
 - [x] Erros do backend exibidos em SnackBar
 - [x] Revisão de acessibilidade nas telas principais: contraste, área de toque, rótulos para leitor de tela e texto ampliado a 200%
-- [ ] Revisão de acessibilidade nas demais telas (gestão, aprovações, histórico detalhado)
+- [x] Diretrizes de acessibilidade também em gestão, aprovações, viagens, histórico e detalhe da viagem; progresso da chamada com rótulo para o leitor de tela
+- [ ] Rodada manual com TalkBack no Android
 - [ ] Ajuste final às telas do protótipo, se houver
 
 ## 7. Dados, contrato e persistência
@@ -113,7 +115,7 @@ Baseado nos requisitos e critérios de aceite do projeto. Legenda: `[x]` impleme
 
 ## 8. Qualidade e entrega
 
-- [x] `dart format`, `flutter analyze` sem avisos, `flutter test` com 83 testes e 31 testes das regras do Firestore
+- [x] `dart format`, `flutter analyze` sem avisos, `flutter test` com 87 testes e 31 testes das regras do Firestore
 - [x] Testes dos critérios de aceite no backend
 - [x] Testes de widget para login e navegação de cada perfil
 - [x] README com instalação, execução, contas e roteiro de demonstração
@@ -150,7 +152,7 @@ Levantado em 03/12/2026, com o piloto `unitransporte-piloto` já no ar. Os itens
 
 - [ ] Levar para o servidor as regras que hoje só o app confere: chamada só no dia da viagem, confirmação bloqueada com a chamada aberta e conflitos de motorista e ônibus. Exige Cloud Functions, portanto o plano Blaze.
 - [ ] **App Check** no Firebase, para só o app oficial acessar o projeto (reduz abuso e cadastros automáticos).
-- [ ] **Verificação de e-mail** no cadastro, antes da aprovação.
+- [x] **Verificação de e-mail** no cadastro (link e lembrete no Perfil). Falta exigir a confirmação nas regras.
 - [ ] Rodar os **testes das regras** (`test/firestore_rules`) no CI, com o Emulator Suite.
 - [ ] Testes automatizados da sincronização com o Firestore (`FirestoreStore`). Hoje ela foi conferida só manualmente, no emulador e no navegador.
 - [ ] Testes de tela para os fluxos novos ainda sem teste de widget: embarque sem confirmação, repetir viagem e frequência. Termo, exclusão e senha já têm.

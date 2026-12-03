@@ -153,6 +153,64 @@ class ProfileView extends ConsumerWidget {
             ],
           ),
         ),
+        if (!controller.emailVerified) ...[
+          const SizedBox(height: 12),
+          SectionCard(
+            title: 'Confirme seu e-mail',
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Enviamos um link para ${user.email}. A confirmação protege '
+                  'sua conta e ajuda a administração a validar o cadastro.',
+                ),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 4,
+                  children: [
+                    TextButton.icon(
+                      onPressed: () async {
+                        try {
+                          await ref
+                              .read(appControllerProvider.notifier)
+                              .resendEmailVerification();
+                          if (!context.mounted) return;
+                          showSuccessSnack(context, 'Link reenviado.');
+                        } on Object catch (error) {
+                          if (context.mounted) showErrorSnack(context, error);
+                        }
+                      },
+                      icon: const Icon(Icons.mail_outline, size: 18),
+                      label: const Text('Reenviar link'),
+                    ),
+                    TextButton.icon(
+                      onPressed: () async {
+                        try {
+                          final verified = await ref
+                              .read(appControllerProvider.notifier)
+                              .refreshEmailVerification();
+                          if (!context.mounted) return;
+                          showSuccessSnack(
+                            context,
+                            verified
+                                ? 'E-mail confirmado.'
+                                : 'Ainda não consta como confirmado. Abra o '
+                                      'link enviado e tente de novo.',
+                          );
+                        } on Object catch (error) {
+                          if (context.mounted) showErrorSnack(context, error);
+                        }
+                      },
+                      icon: const Icon(Icons.refresh, size: 18),
+                      label: const Text('Já confirmei'),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ],
         if (user.role == UserRole.student) ...[
           const SizedBox(height: 12),
           _StudentDocumentsCard(user: user),

@@ -71,6 +71,20 @@ class AppController extends ChangeNotifier {
     return null;
   }
 
+  /// E-mail confirmado no provedor de identidade (sempre no modo local).
+  bool get emailVerified => auth.emailVerified;
+
+  /// Reenvia o link de verificação do e-mail da conta logada.
+  Future<void> resendEmailVerification() => auth.sendEmailVerification();
+
+  /// Recarrega a conta para conferir se o link de verificação já foi usado.
+  Future<bool> refreshEmailVerification() async {
+    await auth.reloadAccount();
+    _revision++;
+    notifyListeners();
+    return auth.emailVerified;
+  }
+
   Future<void> signIn(String email, String password) async {
     final UserAccount user;
     if (auth.isLocal) {
@@ -179,6 +193,12 @@ class AppController extends ChangeNotifier {
       _sessionUserId = student.id;
       _revision++;
       notifyListeners();
+      // Melhor esforço: o cadastro vale mesmo se o envio do link falhar.
+      try {
+        await auth.sendEmailVerification();
+      } on Object {
+        // O Perfil permite reenviar depois.
+      }
       return student;
     } on Object {
       await signOut();

@@ -428,23 +428,36 @@ class _HistoryCard extends ConsumerWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              DirectionBadge(direction: trip.direction),
-              const SizedBox(width: 8),
-              StatusChip(
-                label: entry.confirmation.walkIn
-                    ? 'Sem confirmação'
-                    : entry.confirmation.status == ConfirmationStatus.confirmed
-                    ? 'Confirmado'
-                    : 'Cancelado',
-                icon: entry.confirmation.status == ConfirmationStatus.confirmed
-                    ? Icons.check_circle_outline
-                    : Icons.remove_circle_outline,
-                tone: entry.confirmation.status == ConfirmationStatus.confirmed
-                    ? StatusTone.success
-                    : StatusTone.neutral,
+              Expanded(
+                child: Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  children: [
+                    DirectionBadge(direction: trip.direction),
+                    StatusChip(
+                      label: entry.confirmation.walkIn
+                          ? 'Sem confirmação'
+                          : entry.confirmation.status ==
+                                ConfirmationStatus.confirmed
+                          ? 'Confirmado'
+                          : 'Cancelado',
+                      icon:
+                          entry.confirmation.status ==
+                              ConfirmationStatus.confirmed
+                          ? Icons.check_circle_outline
+                          : Icons.remove_circle_outline,
+                      tone:
+                          entry.confirmation.status ==
+                              ConfirmationStatus.confirmed
+                          ? StatusTone.success
+                          : StatusTone.neutral,
+                    ),
+                  ],
+                ),
               ),
-              const Spacer(),
+              const SizedBox(width: 8),
               Text(
                 formatServiceDate(trip.serviceDate),
                 style: theme.textTheme.labelMedium?.copyWith(
@@ -792,10 +805,13 @@ class StudentTripDetailScreen extends ConsumerWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Row(
+                // Wrap: com texto ampliado, o selo desce para a linha de baixo.
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  alignment: WrapAlignment.spaceBetween,
                   children: [
                     DirectionBadge(direction: trip.direction),
-                    const Spacer(),
                     StatusChip(
                       label: trip.status.label,
                       tone: trip.status == TripStatus.cancelled

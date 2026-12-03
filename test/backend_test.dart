@@ -898,6 +898,22 @@ void main() {
       await synced.dispose();
     });
 
+    test('exclusão da própria conta não segue se o servidor recusar', () async {
+      final failing = LocalBackend(
+        data: buildSeed(_now),
+        store: _FailingStore(),
+        clock: clock,
+      );
+      failing.persistErrors.listen((_) {});
+      failing.deleteOwnAccount(_maria);
+      // O app só remove a conta de acesso depois desta espera; com a
+      // gravação recusada, ela falha e a conta continua.
+      await expectLater(
+        failing.flush(throwOnError: true),
+        throwsA(isA<AppException>()),
+      );
+    });
+
     test('falha ao gravar é avisada, não engolida', () async {
       final failing = LocalBackend(
         data: buildSeed(_now),

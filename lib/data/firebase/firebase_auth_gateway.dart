@@ -139,6 +139,23 @@ class FirebaseAuthGateway implements AuthGateway {
   }
 
   @override
+  bool get emailVerified => _auth.currentUser?.emailVerified ?? false;
+
+  @override
+  Future<void> sendEmailVerification() async {
+    final user = _auth.currentUser;
+    if (user == null || user.emailVerified) return;
+    await _guard(user.sendEmailVerification);
+  }
+
+  @override
+  Future<void> reloadAccount() async {
+    final user = _auth.currentUser;
+    if (user == null) return;
+    await _guard(user.reload);
+  }
+
+  @override
   Future<void> deleteCurrentAccount() async {
     final user = _auth.currentUser;
     if (user == null) return;
