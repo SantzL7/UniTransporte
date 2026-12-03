@@ -39,6 +39,8 @@ Baseado nos requisitos e critérios de aceite do projeto. Legenda: `[x]` impleme
 - [x] Lista de confirmados por trecho
 - [x] Abrir a chamada e marcar presença ou falta
 - [x] Fechar a chamada só sem pendentes (a viagem passa a concluída)
+- [x] Chamada abre só no dia da viagem; com ela aberta, o estudante não altera a confirmação
+- [x] Embarque sem confirmação incluído pelo motorista (presente, identificado no histórico)
 - [x] Acesso restrito às viagens atribuídas
 - [x] Avisos para motoristas
 
@@ -58,6 +60,9 @@ Baseado nos requisitos e critérios de aceite do projeto. Legenda: `[x]` impleme
 - [x] Desativação em vez de exclusão
 - [ ] Exportar relatório de frequência (CSV ou PDF)
 - [ ] Filtros e busca nas listas longas (usuários, viagens, auditoria)
+- [x] Repetir viagem por período e dias da semana, pulando conflitos e datas já atendidas
+- [x] Agenda validada: sem data passada, sem prazo vencido, sem motorista ou ônibus em saídas a menos de 90 min, limite não abaixo dos confirmados
+- [x] Aviso automático aos confirmados quando a viagem muda de horário ou é cancelada
 
 ## 5. Regras de negócio no backend
 
@@ -95,7 +100,7 @@ Baseado nos requisitos e critérios de aceite do projeto. Legenda: `[x]` impleme
 
 ## 8. Qualidade e entrega
 
-- [x] `dart format`, `flutter analyze` sem avisos, `flutter test` com 49 testes
+- [x] `dart format`, `flutter analyze` sem avisos, `flutter test` com 61 testes
 - [x] Testes dos critérios de aceite no backend
 - [x] Testes de widget para login e navegação de cada perfil
 - [x] README com instalação, execução, contas e roteiro de demonstração

@@ -5,8 +5,8 @@ import '../store.dart';
 
 /// Login, cadastro e sessão pelo Firebase Auth.
 ///
-/// - Sem ninguém logado, o app fica numa sessão anônima, que só pode ler
-///   (veja firestore.rules). Gravar exige conta com e-mail e senha.
+/// - Sem ninguém logado, o app lê só o catálogo público (faculdades e contas
+///   fictícias). O restante do banco exige conta (veja firestore.rules).
 /// - Contas novas são criadas numa segunda instância do Firebase
 ///   ([_creator]), para o administrador não perder a própria sessão ao
 ///   cadastrar um motorista.
@@ -24,13 +24,6 @@ class FirebaseAuthGateway implements AuthGateway {
     final user = _auth.currentUser;
     if (user == null || user.isAnonymous) return null;
     return user.email;
-  }
-
-  /// Garante uma sessão (anônima, se ninguém estiver logado).
-  Future<void> ensureSession() async {
-    if (_auth.currentUser == null) {
-      await _guard(() => _auth.signInAnonymously());
-    }
   }
 
   @override
@@ -87,10 +80,7 @@ class FirebaseAuthGateway implements AuthGateway {
   }
 
   @override
-  Future<void> signOut() async {
-    await _auth.signOut();
-    await ensureSession();
-  }
+  Future<void> signOut() => _auth.signOut();
 
   /// Cria as credenciais das contas fictícias (ignora as que já existem).
   Future<void> ensureDemoAccounts(Map<String, String> credentials) async {

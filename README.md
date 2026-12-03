@@ -92,9 +92,9 @@ flutter build apk --debug --dart-define=BACKEND=firebase --dart-define=DEMO_MODE
 
 **Tempo real:** abra o app em dois aparelhos, ou em duas abas do navegador em origens diferentes (por exemplo `localhost` e `127.0.0.1`, que guardam sessões separadas). Uma confirmação, aprovação ou chamada feita num aparece no outro sem recarregar.
 
-**Sessão:** o Firebase Auth mantém o login ao fechar e reabrir o app. Sem ninguém logado, o app usa uma sessão anônima que só lê, para mostrar a lista de faculdades no cadastro.
+**Sessão:** no Android, o Firebase Auth mantém o login ao fechar e reabrir o app. No navegador, a sessão fica só em memória e recarregar a página pede login de novo. Uma sessão salva seria restaurada antes da conexão com o emulador e desviaria o login para o servidor real.
 
-**Regras de segurança** ([`firestore.rules`](firestore.rules), [`storage.rules`](storage.rules)): sem login, nada é lido nem gravado. A sessão anônima só lê. Gravar exige conta com e-mail e senha. Os comprovantes no Storage nunca são públicos e têm limite de 2 MB.
+**Regras de segurança** ([`firestore.rules`](firestore.rules), [`storage.rules`](storage.rules)): sem login, só o catálogo público (`public/catalogo`) pode ser lido. Ele traz as faculdades ativas, para o cadastro, e as contas fictícias, sem telefone, para o login da demonstração. Cadastros, viagens, confirmações, chamadas e auditoria exigem conta com e-mail e senha, para ler e para gravar. Ao sair, o app descarta da memória os dados que não são públicos. Os comprovantes no Storage nunca são públicos e têm limite de 2 MB.
 
 ## Executar no modo local
 
@@ -149,6 +149,7 @@ Em builds de desenvolvimento (`flutter run`) ou com `--dart-define=DEMO_MODE=tru
 | Motorista | `renata@unitransporte.demo` | `motorista123` | Renata: viagens do Serra Azul |
 | Estudante | `maria@unitransporte.demo` | `estudante123` | aprovada, Faculdade Aurora |
 | Estudante | `joao@unitransporte.demo` | `estudante123` | aprovado, Serra Azul |
+| Estudante | `pedro@unitransporte.demo` | `estudante123` | aprovado, Aurora, sem confirmar a volta (embarque sem confirmação) |
 | Estudante | `lucas@unitransporte.demo` | `estudante123` | pendente de análise |
 | Estudante | `bia@unitransporte.demo` | `estudante123` | rejeitada (motivo visível) |
 
@@ -161,9 +162,11 @@ São credenciais fictícias, válidas só no armazenamento local ou no Firebase 
 3. **Aprovação:** como admin, abra **Aprovações**, revise os dados e documentos e aprove o cadastro. A ação aparece na auditoria do painel.
 4. **Separação por faculdade:** Maria (Aurora) e João (Serra Azul) veem apenas as viagens da própria faculdade.
 5. **Confirmação por trecho:** como estudante aprovado, confirme a ida e a volta de hoje, depois cancele a ida. A volta continua confirmada. Depois do limite, o app e o backend bloqueiam alterações.
-6. **Chamada da volta:** como Carlos, abra a viagem de volta da Aurora. Os passageiros sem conferência aparecem em destaque. Abra a chamada, marque presença ou falta e encerre. O encerramento só é aceito com todos conferidos.
+6. **Chamada da volta:** como Carlos, abra a viagem de volta da Aurora. Os passageiros sem conferência aparecem em destaque. Abra a chamada (só no dia da viagem), marque presença ou falta e encerre. O encerramento só é aceito com todos conferidos. Com a chamada aberta, o estudante não confirma nem cancela mais pelo app.
+   - **Embarque sem confirmação:** em "Adicionar passageiro sem confirmação", inclua o Pedro, que é aprovado na Aurora e não confirmou. Ele entra como presente e aparece no histórico como "Sem confirmação". Uma inclusão por engano pode ser removida enquanto a chamada estiver aberta.
 7. **Histórico:** volte como Maria e consulte **Viagens → Histórico**, que mostra o resultado da chamada.
-8. **Cancelamento:** como admin, em **Gestão → Viagens**, cancele uma viagem com motivo. O histórico se mantém, e confirmações e chamada ficam bloqueadas.
+8. **Cancelamento:** como admin, em **Gestão → Viagens**, cancele uma viagem com motivo. O histórico se mantém, e confirmações e chamada ficam bloqueadas. Os estudantes confirmados recebem um aviso automático com o motivo.
+9. **Agenda:** em **Gestão → Viagens → Repetir**, escolha o período e os dias da semana. As viagens são criadas com o mesmo horário, rota, ônibus, motorista, limite e prazo. As datas com conflito ou que já têm a viagem são puladas e listadas. Ao salvar uma viagem, o app recusa data passada, prazo vencido, motorista ou ônibus em duas saídas com menos de 90 minutos de intervalo e limite menor que o número de confirmados. Mudar o horário de uma viagem com confirmados gera um aviso para a faculdade.
 
 ## Permissões (resumo)
 
@@ -194,7 +197,7 @@ flutter test
 - O grupo "Sincronização e demonstração" cobre a alteração vinda de outro aparelho (tempo real), o aviso de falha ao gravar, a validação antes de criar a conta no Firebase Auth, o perfil localizado pelo e-mail autenticado, a restauração da demonstração e os horários dos pontos.
 - `test/widget_test.dart` testa o login e a navegação de cada perfil e os fluxos de tela: cancelar e reconfirmar a ida mantendo a volta, bloqueio depois do prazo, chamada da volta (presença, encerramento e bloqueio com pendentes), aprovação com auditoria e rejeição com motivo.
 
-Última execução (03/12/2026): `flutter analyze` sem problemas, `flutter test` com 49 testes aprovados. No modo Firebase, com o Emulator Suite e o build web, foram verificados: seed gravado no Firestore (coleções por entidade, sem senhas) com as contas criadas no Auth; login pelo Firebase Auth; sessão mantida ao recarregar; cancelamento da ida pela estudante aparecendo no painel do admin, em outra sessão, sem recarregar; comprovante lido do Storage; aprovação gravada com autor e auditoria; restauração da demonstração propagada para a outra sessão; e leitura e escrita sem login negadas pelas regras. O roteiro de demonstração foi percorrido no navegador (`flutter run -d web-server`) e no emulador Android API 35 (imagem ATD) com o APK de debug: login, cancelamento e reconfirmação da ida com a volta mantida, chamada da volta (bloqueio com pendente e encerramento), histórico do estudante e persistência após reiniciar o app. Num emulador API 35 com imagem Google APIs, o cadastro novo foi concluído pelo seletor de arquivos do sistema: anexo dos três comprovantes, visualização do documento pelo admin, aprovação registrada na auditoria e acesso só às viagens da faculdade escolhida.
+Última execução (03/12/2026): `flutter analyze` sem problemas, `flutter test` com 61 testes aprovados. Os grupos "Operação: agenda de viagens" e "Operação: chamada" cobrem conflitos de motorista e de ônibus, data e prazo passados, limite abaixo dos confirmados, avisos automáticos, repetição de viagens, a janela da chamada, o bloqueio do estudante com a chamada aberta e o embarque sem confirmação. No Emulator Suite também foram verificados: catálogo público legível e dados privados negados sem login; chamada aberta pelo motorista com inclusão do Pedro, gravada no Firestore com `walkIn`; e 20 viagens criadas pelo "Repetir". No modo Firebase, com o Emulator Suite e o build web, foram verificados: seed gravado no Firestore (coleções por entidade, sem senhas) com as contas criadas no Auth; login pelo Firebase Auth; sessão mantida ao recarregar; cancelamento da ida pela estudante aparecendo no painel do admin, em outra sessão, sem recarregar; comprovante lido do Storage; aprovação gravada com autor e auditoria; restauração da demonstração propagada para a outra sessão; e leitura e escrita sem login negadas pelas regras. O roteiro de demonstração foi percorrido no navegador (`flutter run -d web-server`) e no emulador Android API 35 (imagem ATD) com o APK de debug: login, cancelamento e reconfirmação da ida com a volta mantida, chamada da volta (bloqueio com pendente e encerramento), histórico do estudante e persistência após reiniciar o app. Num emulador API 35 com imagem Google APIs, o cadastro novo foi concluído pelo seletor de arquivos do sistema: anexo dos três comprovantes, visualização do documento pelo admin, aprovação registrada na auditoria e acesso só às viagens da faculdade escolhida.
 
 ## Integração contínua
 
@@ -236,6 +239,6 @@ GPS em tempo real, notificações push, QR Code e pagamento ficam para etapas fu
 Próximos passos do Firebase:
 
 - Levar as operações do `LocalBackend` para **Cloud Functions**. Hoje as regras de negócio rodam no app e o Firestore só exige conta autenticada para gravar.
-- Detalhar as regras por perfil e por documento, com o `uid` do Auth no cadastro.
+- Restringir a leitura por perfil. Hoje, depois do login, qualquer conta lê o banco inteiro (inclusive os telefones dos outros usuários). O ideal é ligar o `uid` do Auth ao cadastro e filtrar por faculdade e viagem nas regras ou nas Functions.
 - Usar transações por confirmação (`{tripId}_{studentId}`). Hoje, gravações simultâneas de dois aparelhos no mesmo registro seguem a regra "a última vale".
 - Publicar num projeto Firebase real.

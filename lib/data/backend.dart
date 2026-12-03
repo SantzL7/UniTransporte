@@ -35,8 +35,11 @@ class BoardingEntry {
     required this.attendanceStatus,
     this.attendanceUpdatedAtUtc,
     this.attendanceNote,
+    this.walkIn = false,
   });
 
+  /// Embarcou sem ter confirmado (incluído pelo motorista na chamada).
+  final bool walkIn;
   final String studentId;
   final String name;
   final DateTime confirmedAtUtc;
@@ -108,6 +111,15 @@ class LocalBackend {
     } on Object catch (error) {
       _persistErrors.add(error);
     }
+  }
+
+  /// Recarrega o estado do banco: depois do login (banco completo) e depois
+  /// de sair (no Firebase, só o catálogo público fica na memória).
+  Future<void> reloadFromStore() async {
+    final json = await store.load();
+    if (json == null) return;
+    data.replaceWith(AppData.decode(json));
+    _changes.add(null);
   }
 
   Future<void> dispose() async {
@@ -677,6 +689,7 @@ class LocalBackend {
     final student = requireApprovedStudent(studentId);
     final trip = _trip(tripId);
     _requireScheduled(trip, rollCall: false);
+    _requireBoardingNotStarted(trip);
     if (trip.collegeId != student.collegeId) {
       throw const AppException(
         'Esta viagem não atende à sua faculdade.',
@@ -731,6 +744,7 @@ class LocalBackend {
     requireApprovedStudent(studentId);
     final trip = _trip(tripId);
     _requireScheduled(trip, rollCall: false);
+    _requireBoardingNotStarted(trip);
     final now = clock.nowUtc();
     if (!now.isBefore(trip.boardingDeadlineUtc)) {
       throw const AppException(
@@ -895,6 +909,7 @@ class LocalBackend {
           attendanceStatus: attendance?.status ?? AttendanceStatus.notChecked,
           attendanceUpdatedAtUtc: attendance?.updatedAtUtc,
           attendanceNote: attendance?.note,
+          walkIn: confirmation.walkIn,
         ),
       );
     }
@@ -902,6 +917,132 @@ class LocalBackend {
       (a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()),
     );
     return entries;
+  }
+
+  /// Estudantes aprovados da faculdade da viagem que ainda não estão na
+  /// lista: candidatos a embarcar sem confirmação. Só nome e id, para o
+  /// motorista atribuído e com a chamada aberta.
+  List<({String id, String name})> walkInCandidates({
+    required String driverUserId,
+    required String tripId,
+  }) {
+    final trip = tripForDriver(driverUserId: driverUserId, tripId: tripId);
+    _requireOpenRollCall(tripId);
+    final listed = {
+      for (final item in data.confirmations)
+        if (item.tripId == tripId &&
+            item.status == ConfirmationStatus.confirmed)
+          item.studentId,
+    };
+    final candidates = [
+      for (final user in data.users)
+        if (user.role == UserRole.student &&
+            user.status == AccountStatus.approved &&
+            user.collegeId == trip.collegeId &&
+            !listed.contains(user.id))
+          (id: user.id, name: user.name),
+    ]..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
+    return candidates;
+  }
+
+  /// Registra o embarque de um estudante que não confirmou. Fica marcado
+  /// como presente e identificado como "sem confirmação" no histórico.
+  void addWalkIn({
+    required String driverUserId,
+    required String tripId,
+    required String studentId,
+  }) {
+    final trip = tripForDriver(driverUserId: driverUserId, tripId: tripId);
+    _requireScheduled(trip, rollCall: true);
+    _requireOpenRollCall(tripId);
+    final student = _userById(studentId);
+    if (student.role != UserRole.student ||
+        student.status != AccountStatus.approved ||
+        student.collegeId != trip.collegeId) {
+      throw const AppException(
+        'Só estudantes aprovados da faculdade desta viagem podem embarcar.',
+        code: 'forbidden',
+      );
+    }
+    final existing = _confirmationFor(tripId, studentId);
+    if (existing != null && existing.status == ConfirmationStatus.confirmed) {
+      throw const AppException(
+        'Estudante já está na lista desta viagem.',
+        code: 'invalid-state',
+      );
+    }
+    if (_confirmedCount(tripId) >= trip.seatLimit) {
+      throw const AppException('Lotação da viagem atingida.', code: 'capacity');
+    }
+    final now = clock.nowUtc();
+    final confirmation = Confirmation(
+      id: existing?.id ?? _newId('conf'),
+      tripId: tripId,
+      studentId: studentId,
+      status: ConfirmationStatus.confirmed,
+      createdAtUtc: existing?.createdAtUtc ?? now,
+      updatedAtUtc: now,
+      walkIn: true,
+    );
+    if (existing == null) {
+      data.confirmations.add(confirmation);
+    } else {
+      _replaceConfirmation(confirmation);
+    }
+    _upsertAttendance(
+      tripId: tripId,
+      studentId: studentId,
+      status: AttendanceStatus.present,
+      updatedBy: driverUserId,
+      note: 'Embarcou sem confirmação.',
+    );
+    _persist();
+  }
+
+  /// Desfaz uma inclusão sem confirmação feita por engano, com a chamada
+  /// ainda aberta.
+  void removeWalkIn({
+    required String driverUserId,
+    required String tripId,
+    required String studentId,
+  }) {
+    final trip = tripForDriver(driverUserId: driverUserId, tripId: tripId);
+    _requireScheduled(trip, rollCall: true);
+    _requireOpenRollCall(tripId);
+    final existing = _confirmationFor(tripId, studentId);
+    if (existing == null || !existing.walkIn) {
+      throw const AppException(
+        'Só é possível remover quem foi incluído sem confirmação.',
+        code: 'invalid-state',
+      );
+    }
+    data.confirmations.remove(existing);
+    data.attendances.removeWhere(
+      (item) => item.tripId == tripId && item.studentId == studentId,
+    );
+    _persist();
+  }
+
+  void _requireOpenRollCall(String tripId) {
+    final rollCall = _rollCallFor(tripId);
+    if (rollCall == null || rollCall.status != RollCallStatus.open) {
+      throw const AppException(
+        'Abra a chamada antes de registrar presença.',
+        code: 'roll-call-closed',
+      );
+    }
+  }
+
+  /// Com a chamada aberta, a lista está em conferência: o estudante não
+  /// confirma nem cancela mais pelo app.
+  void _requireBoardingNotStarted(Trip trip) {
+    final rollCall = _rollCallFor(trip.id);
+    if (rollCall != null && rollCall.status != RollCallStatus.notStarted) {
+      throw const AppException(
+        'A chamada desta viagem já começou: procure o motorista.',
+        code: 'roll-call-open',
+      );
+    }
   }
 
   RollCall openRollCall({
@@ -917,6 +1058,16 @@ class LocalBackend {
       );
     }
     _requireScheduled(trip, rollCall: true);
+    final today = isoDate(toBahia(clock.nowUtc()));
+    if (trip.serviceDate != today) {
+      throw AppException(
+        trip.serviceDate.compareTo(today) > 0
+            ? 'A chamada abre no dia da viagem '
+                  '(${formatServiceDate(trip.serviceDate)}).'
+            : 'Viagem de outro dia: a correção é feita pela administração.',
+        code: 'roll-call-window',
+      );
+    }
     final existing = _rollCallFor(tripId);
     if (existing != null) {
       if (existing.status == RollCallStatus.closed) {
@@ -1494,8 +1645,18 @@ class LocalBackend {
         code: 'validation',
       );
     }
+    final current = id == null ? null : _trip(id);
+    _validateTripSchedule(
+      current: current,
+      serviceDate: serviceDate,
+      departureTime: departureTime,
+      deadlineUtc: deadlineUtc,
+      busId: busId,
+      driverId: driverId,
+      seatLimit: seatLimit,
+    );
 
-    if (id == null) {
+    if (current == null) {
       final trip = Trip(
         id: _newId('trip'),
         serviceDate: serviceDate,
@@ -1524,7 +1685,6 @@ class LocalBackend {
       return trip;
     }
 
-    final current = _trip(id);
     if (current.status != TripStatus.scheduled) {
       throw const AppException(
         'Viagens canceladas preservam o histórico e não podem ser editadas.',
@@ -1548,12 +1708,241 @@ class LocalBackend {
       actor: admin,
       action: 'Atualizar viagem',
       entity: 'viagem',
-      entityId: id,
+      entityId: current.id,
       details:
           '${direction.label} ${formatServiceDate(serviceDate)} $departureTime',
     );
+    final scheduleChanged =
+        current.serviceDate != serviceDate ||
+        current.departureTime != departureTime ||
+        current.routeId != routeId;
+    if (scheduleChanged && _confirmedCount(current.id) > 0) {
+      _autoNotice(
+        admin: admin,
+        collegeId: route.collegeId,
+        title:
+            '${direction.label} de ${formatServiceDate(serviceDate)} alterada',
+        body:
+            'A ${direction.label.toLowerCase()} de '
+            '${formatServiceDate(current.serviceDate)} '
+            '(${current.departureTime}) passou para '
+            '${formatServiceDate(serviceDate)}, saída às $departureTime, '
+            'rota ${route.name}. Sua confirmação foi mantida.',
+      );
+    }
     _persist();
     return updated;
+  }
+
+  /// Regras de agenda de uma viagem nova ou editada: sem datas passadas,
+  /// sem prazo já vencido, sem motorista ou ônibus em duas viagens no mesmo
+  /// horário e sem limite abaixo do número de confirmados.
+  void _validateTripSchedule({
+    required Trip? current,
+    required String serviceDate,
+    required String departureTime,
+    required DateTime deadlineUtc,
+    required String busId,
+    required String driverId,
+    required int seatLimit,
+  }) {
+    final now = clock.nowUtc();
+    final today = isoDate(toBahia(now));
+    final dateChanged = current == null || current.serviceDate != serviceDate;
+    if (dateChanged && serviceDate.compareTo(today) < 0) {
+      throw const AppException(
+        'A data da viagem já passou.',
+        code: 'validation',
+      );
+    }
+    final deadlineChanged =
+        current == null || current.boardingDeadlineUtc != deadlineUtc;
+    if (deadlineChanged && !now.isBefore(deadlineUtc)) {
+      throw const AppException(
+        'O limite de confirmação informado já passou.',
+        code: 'validation',
+      );
+    }
+    if (current != null) {
+      final confirmed = _confirmedCount(current.id);
+      if (seatLimit < confirmed) {
+        throw AppException(
+          'Já há $confirmed confirmados: o limite não pode ser menor.',
+          code: 'validation',
+        );
+      }
+    }
+    final departure = _minutesOf(departureTime);
+    for (final other in data.trips) {
+      if (other.id == current?.id ||
+          other.status != TripStatus.scheduled ||
+          other.serviceDate != serviceDate) {
+        continue;
+      }
+      final gap = (_minutesOf(other.departureTime) - departure).abs();
+      if (gap >= tripConflictWindowMinutes) continue;
+      if (other.driverId == driverId) {
+        throw AppException(
+          'O motorista já tem a viagem das ${other.departureTime} neste dia '
+          '(${_routeName(other.routeId) ?? other.id}).',
+          code: 'conflict',
+        );
+      }
+      if (other.busId == busId) {
+        throw AppException(
+          'O ônibus já está na viagem das ${other.departureTime} neste dia '
+          '(${_routeName(other.routeId) ?? other.id}).',
+          code: 'conflict',
+        );
+      }
+    }
+  }
+
+  /// Intervalo mínimo entre duas saídas do mesmo motorista ou ônibus.
+  static const tripConflictWindowMinutes = 90;
+
+  static int _minutesOf(String time) {
+    final parts = time.split(':');
+    return int.parse(parts[0]) * 60 + int.parse(parts[1]);
+  }
+
+  /// Repete uma viagem nas datas do período, nos dias da semana escolhidos
+  /// (1 = segunda ... 7 = domingo), com os mesmos horários, rota, ônibus,
+  /// motorista e limite. Datas com conflito ou já atendidas são puladas.
+  TripRepeatResult repeatTrip({
+    required String adminId,
+    required String tripId,
+    required String fromDate,
+    required String toDate,
+    required Set<int> weekdays,
+  }) {
+    final admin = requireAdmin(adminId);
+    final source = _trip(tripId);
+    if (weekdays.isEmpty || weekdays.any((day) => day < 1 || day > 7)) {
+      throw const AppException(
+        'Escolha ao menos um dia da semana.',
+        code: 'validation',
+      );
+    }
+    final startLocal = parseIsoDate(fromDate);
+    final endLocal = parseIsoDate(toDate);
+    final start = DateTime.utc(
+      startLocal.year,
+      startLocal.month,
+      startLocal.day,
+    );
+    final end = DateTime.utc(endLocal.year, endLocal.month, endLocal.day);
+    if (end.isBefore(start)) {
+      throw const AppException(
+        'A data final deve ser depois da inicial.',
+        code: 'validation',
+      );
+    }
+    if (end.difference(start).inDays > 120) {
+      throw const AppException(
+        'Repita por no máximo 120 dias de cada vez.',
+        code: 'validation',
+      );
+    }
+    final sourceDeparture = serviceDateTimeToUtc(
+      source.serviceDate,
+      source.departureTime,
+    );
+    final deadlineBefore = sourceDeparture.difference(
+      source.boardingDeadlineUtc,
+    );
+    final created = <Trip>[];
+    final skipped = <String>[];
+    for (
+      var day = start;
+      !day.isAfter(end);
+      day = DateTime.utc(day.year, day.month, day.day + 1)
+    ) {
+      if (!weekdays.contains(day.weekday)) continue;
+      final date = isoDate(day);
+      if (date == source.serviceDate) continue;
+      final duplicate = data.trips.any(
+        (trip) =>
+            trip.status == TripStatus.scheduled &&
+            trip.serviceDate == date &&
+            trip.routeId == source.routeId &&
+            trip.direction == source.direction,
+      );
+      if (duplicate) {
+        skipped.add('${formatServiceDate(date)}: já existe');
+        continue;
+      }
+      final deadlineUtc = serviceDateTimeToUtc(
+        date,
+        source.departureTime,
+      ).subtract(deadlineBefore);
+      try {
+        _validateTripSchedule(
+          current: null,
+          serviceDate: date,
+          departureTime: source.departureTime,
+          deadlineUtc: deadlineUtc,
+          busId: source.busId,
+          driverId: source.driverId,
+          seatLimit: source.seatLimit,
+        );
+      } on AppException catch (error) {
+        skipped.add('${formatServiceDate(date)}: ${error.message}');
+        continue;
+      }
+      final trip = Trip(
+        id: _newId('trip'),
+        serviceDate: date,
+        direction: source.direction,
+        routeId: source.routeId,
+        collegeId: source.collegeId,
+        departureTime: source.departureTime,
+        boardingDeadlineUtc: deadlineUtc,
+        busId: source.busId,
+        driverId: source.driverId,
+        seatLimit: source.seatLimit,
+        notes: source.notes,
+        createdAtUtc: clock.nowUtc(),
+      );
+      data.trips.add(trip);
+      created.add(trip);
+    }
+    if (created.isNotEmpty) {
+      _audit(
+        actor: admin,
+        action: 'Repetir viagem',
+        entity: 'viagem',
+        entityId: source.id,
+        details:
+            '${created.length} viagem(ns) criada(s) de '
+            '${formatServiceDate(created.first.serviceDate)} a '
+            '${formatServiceDate(created.last.serviceDate)}'
+            '${skipped.isEmpty ? '' : ', ${skipped.length} data(s) pulada(s)'}.',
+      );
+      _persist();
+    }
+    return TripRepeatResult(created: created, skipped: skipped);
+  }
+
+  /// Aviso automático aos estudantes da faculdade (mudança ou cancelamento
+  /// de viagem). A ação que o gerou já está na auditoria.
+  void _autoNotice({
+    required UserAccount admin,
+    required String collegeId,
+    required String title,
+    required String body,
+  }) {
+    data.notices.add(
+      Notice(
+        id: _newId('notice'),
+        title: title,
+        body: body,
+        authorId: admin.id,
+        publishedAtUtc: clock.nowUtc(),
+        audience: NoticeAudience.students,
+        collegeId: collegeId,
+      ),
+    );
   }
 
   Trip cancelTrip({
@@ -1586,6 +1975,19 @@ class LocalBackend {
           '${trip.direction.label} ${formatServiceDate(trip.serviceDate)}: '
           '${reason.trim()}',
     );
+    if (_confirmedCount(tripId) > 0) {
+      _autoNotice(
+        admin: admin,
+        collegeId: trip.collegeId,
+        title:
+            '${trip.direction.label} de ${formatServiceDate(trip.serviceDate)} '
+            'cancelada',
+        body:
+            'A ${trip.direction.label.toLowerCase()} de '
+            '${formatServiceDate(trip.serviceDate)} '
+            '(${trip.departureTime}) foi cancelada. Motivo: ${reason.trim()}',
+      );
+    }
     _persist();
     return updated;
   }
@@ -1995,6 +2397,15 @@ class AdminCatalog {
   final List<Trip> trips;
   final List<UserAccount> users;
   final List<Notice> notices;
+}
+
+class TripRepeatResult {
+  const TripRepeatResult({required this.created, required this.skipped});
+
+  final List<Trip> created;
+
+  /// Datas não criadas, com o motivo (conflito, já existente, prazo...).
+  final List<String> skipped;
 }
 
 class StudentHistoryEntry {

@@ -66,6 +66,20 @@ AppData buildSeed(DateTime nowUtc) {
     now: nowUtc,
     reviewedBy: admin.id,
   );
+  // Aprovado e sem confirmação na volta de hoje: demonstra o embarque de
+  // quem não confirmou, incluído pelo motorista na chamada.
+  final pedro = _user(
+    id: 'user-pedro',
+    name: 'Pedro Almeida',
+    email: 'pedro@unitransporte.demo',
+    phone: '(75) 99999-0008',
+    password: 'estudante123',
+    role: UserRole.student,
+    status: AccountStatus.approved,
+    collegeId: 'college-aurora',
+    now: nowUtc,
+    reviewedBy: admin.id,
+  );
   final lucas = _user(
     id: 'user-lucas',
     name: 'Lucas Ferreira',
@@ -494,6 +508,7 @@ AppData buildSeed(DateTime nowUtc) {
   final documents = <StudentDocument>[
     ..._documentsFor(maria.id, DocumentStatus.approved, nowUtc),
     ..._documentsFor(joao.id, DocumentStatus.approved, nowUtc),
+    ..._documentsFor(pedro.id, DocumentStatus.approved, nowUtc),
     ..._documentsFor(lucas.id, DocumentStatus.pending, nowUtc),
     ..._documentsFor(bia.id, DocumentStatus.rejected, nowUtc),
   ];
@@ -561,7 +576,7 @@ AppData buildSeed(DateTime nowUtc) {
     drivers: drivers,
     routes: routes,
     trips: trips,
-    users: [admin, carlos, renata, maria, joao, lucas, bia],
+    users: [admin, carlos, renata, maria, joao, pedro, lucas, bia],
     documents: documents,
     confirmations: confirmations,
     attendances: attendances,

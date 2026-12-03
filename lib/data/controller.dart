@@ -74,9 +74,10 @@ class AppController extends ChangeNotifier {
     } else {
       await auth.signIn(email, password);
       try {
+        await backend.reloadFromStore();
         user = backend.accountForEmail(email);
       } on AppException {
-        await auth.signOut();
+        await signOut();
         rethrow;
       }
     }
@@ -90,6 +91,7 @@ class AppController extends ChangeNotifier {
     _revision++;
     notifyListeners();
     await auth.signOut();
+    if (!auth.isLocal) await backend.reloadFromStore();
   }
 
   /// Cadastro público de estudante: valida no backend, cria a credencial no
@@ -121,13 +123,15 @@ class AppController extends ChangeNotifier {
     await auth.createAccount(draft.email, password);
     await auth.signIn(draft.email, password);
     try {
+      // Com a conta criada, carrega o banco completo e valida de novo.
+      await backend.reloadFromStore();
       final student = mutate(register);
       _sessionUserId = student.id;
       _revision++;
       notifyListeners();
       return student;
     } on Object {
-      await auth.signOut();
+      await signOut();
       await auth.discardAccount(draft.email, password);
       rethrow;
     }

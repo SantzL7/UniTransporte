@@ -578,6 +578,7 @@ class Confirmation {
     required this.createdAtUtc,
     required this.updatedAtUtc,
     this.cancelledAtUtc,
+    this.walkIn = false,
   });
 
   final String id;
@@ -587,6 +588,9 @@ class Confirmation {
   final DateTime createdAtUtc;
   final DateTime updatedAtUtc;
   final DateTime? cancelledAtUtc;
+
+  /// Embarcou sem ter confirmado: incluído pelo motorista durante a chamada.
+  final bool walkIn;
 
   Confirmation copyWith({
     ConfirmationStatus? status,
@@ -600,6 +604,7 @@ class Confirmation {
     createdAtUtc: createdAtUtc,
     updatedAtUtc: updatedAtUtc ?? this.updatedAtUtc,
     cancelledAtUtc: cancelledAtUtc ?? this.cancelledAtUtc,
+    walkIn: walkIn,
   );
 
   Map<String, Object?> toJson() => {
@@ -607,6 +612,7 @@ class Confirmation {
     'tripId': tripId,
     'studentId': studentId,
     'status': status.name,
+    if (walkIn) 'walkIn': true,
     'createdAtUtc': _dateToJson(createdAtUtc),
     'updatedAtUtc': _dateToJson(updatedAtUtc),
     'cancelledAtUtc': cancelledAtUtc == null
@@ -624,6 +630,7 @@ class Confirmation {
     cancelledAtUtc: json['cancelledAtUtc'] == null
         ? null
         : _dateFromJson(json['cancelledAtUtc']),
+    walkIn: json['walkIn'] == true,
   );
 }
 

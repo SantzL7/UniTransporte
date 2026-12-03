@@ -427,7 +427,9 @@ class _HistoryCard extends ConsumerWidget {
               DirectionBadge(direction: trip.direction),
               const SizedBox(width: 8),
               StatusChip(
-                label: entry.confirmation.status == ConfirmationStatus.confirmed
+                label: entry.confirmation.walkIn
+                    ? 'Sem confirmação'
+                    : entry.confirmation.status == ConfirmationStatus.confirmed
                     ? 'Confirmado'
                     : 'Cancelado',
                 icon: entry.confirmation.status == ConfirmationStatus.confirmed

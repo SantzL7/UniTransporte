@@ -1224,7 +1224,8 @@ class _AdminTripCard extends ConsumerWidget {
               ),
             ],
             const SizedBox(height: 8),
-            Row(
+            Wrap(
+              spacing: 4,
               children: [
                 TextButton.icon(
                   onPressed: trip.status == TripStatus.scheduled
@@ -1246,7 +1247,11 @@ class _AdminTripCard extends ConsumerWidget {
                     icon: const Icon(Icons.block, size: 18),
                     label: const Text('Cancelar'),
                   ),
-                const Spacer(),
+                TextButton.icon(
+                  onPressed: () => _repeatTrip(context, ref, trip),
+                  icon: const Icon(Icons.event_repeat, size: 18),
+                  label: const Text('Repetir'),
+                ),
                 TextButton.icon(
                   onPressed: () => Navigator.of(context).push(
                     MaterialPageRoute<void>(
@@ -2391,3 +2396,165 @@ String _driverName(AdminCatalog data, String driverId) {
   }
   return 'Motorista removido';
 }
+
+/// Repete a viagem em outras datas: período + dias da semana. As datas com
+/// conflito de motorista ou ônibus, ou que já têm a viagem, são puladas.
+Future<void> _repeatTrip(BuildContext context, WidgetRef ref, Trip trip) async {
+  final request = await showDialog<_RepeatRequest>(
+    context: context,
+    builder: (_) => _RepeatTripDialog(trip: trip),
+  );
+  if (request == null || !context.mounted) return;
+  final controller = ref.read(appControllerProvider.notifier);
+  try {
+    final result = controller.mutate(
+      () => controller.backend.repeatTrip(
+        adminId: adminIdOf(ref),
+        tripId: trip.id,
+        fromDate: request.from,
+        toDate: request.to,
+        weekdays: request.weekdays,
+      ),
+    );
+    if (!context.mounted) return;
+    await showDialog<void>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text('${result.created.length} viagem(ns) criada(s)'),
+        content: SingleChildScrollView(
+          child: Text(
+            result.skipped.isEmpty
+                ? 'Todas as datas do período foram criadas.'
+                : ['Datas puladas:', ...result.skipped].join(lineBreak),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('OK'),
+          ),
+        ],
+      ),
+    );
+  } on Object catch (error) {
+    if (context.mounted) showErrorSnack(context, error);
+  }
+}
+
+class _RepeatRequest {
+  const _RepeatRequest(this.from, this.to, this.weekdays);
+
+  final String from;
+  final String to;
+  final Set<int> weekdays;
+}
+
+class _RepeatTripDialog extends StatefulWidget {
+  const _RepeatTripDialog({required this.trip});
+
+  final Trip trip;
+
+  @override
+  State<_RepeatTripDialog> createState() => _RepeatTripDialogState();
+}
+
+class _RepeatTripDialogState extends State<_RepeatTripDialog> {
+  static const _labels = ['Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb', 'Dom'];
+  late DateTime _from;
+  late DateTime _to;
+  final Set<int> _weekdays = {1, 2, 3, 4, 5};
+
+  @override
+  void initState() {
+    super.initState();
+    final base = parseIsoDate(widget.trip.serviceDate);
+    final today = DateUtils.dateOnly(DateTime.now());
+    final next = base.add(const Duration(days: 1));
+    _from = next.isBefore(today) ? today : next;
+    _to = _from.add(const Duration(days: 27));
+  }
+
+  Future<void> _pickRange() async {
+    final today = DateUtils.dateOnly(DateTime.now());
+    final picked = await showDateRangePicker(
+      context: context,
+      firstDate: today,
+      lastDate: today.add(const Duration(days: 365)),
+      initialDateRange: DateTimeRange(start: _from, end: _to),
+      helpText: 'Período da repetição',
+    );
+    if (picked != null) {
+      setState(() {
+        _from = picked.start;
+        _to = picked.end;
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final trip = widget.trip;
+    return AlertDialog(
+      title: const Text('Repetir viagem'),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              '${trip.direction.label} · saída ${trip.departureTime}. '
+              'Mesma rota, ônibus, motorista, limite e prazo.',
+            ),
+            const SizedBox(height: 12),
+            OutlinedButton.icon(
+              onPressed: _pickRange,
+              icon: const Icon(Icons.date_range),
+              label: Text(
+                '${formatServiceDate(isoDate(_from))} a '
+                '${formatServiceDate(isoDate(_to))}',
+              ),
+            ),
+            const SizedBox(height: 12),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                for (var day = 1; day <= 7; day++)
+                  FilterChip(
+                    label: Text(_labels[day - 1]),
+                    selected: _weekdays.contains(day),
+                    onSelected: (selected) => setState(
+                      () =>
+                          selected ? _weekdays.add(day) : _weekdays.remove(day),
+                    ),
+                  ),
+              ],
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Voltar'),
+        ),
+        FilledButton(
+          onPressed: _weekdays.isEmpty
+              ? null
+              : () => Navigator.pop(
+                  context,
+                  _RepeatRequest(
+                    isoDate(_from),
+                    isoDate(_to),
+                    Set.of(_weekdays),
+                  ),
+                ),
+          child: const Text('Criar viagens'),
+        ),
+      ],
+    );
+  }
+}
+
+/// Quebra de linha para textos montados a partir de listas.
+const lineBreak = '\n';

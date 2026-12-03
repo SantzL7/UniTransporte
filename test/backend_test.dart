@@ -989,6 +989,290 @@ void main() {
       );
     });
   });
+
+  group('Operação: agenda de viagens', () {
+    setUp(
+      () => backend.data.buses.add(
+        Bus(id: 'bus-3', plate: 'TST-3C33', model: 'Reserva', capacity: 40),
+      ),
+    );
+
+    Trip save({
+      String? id,
+      String date = '2026-12-01',
+      String departure = '09:30',
+      String deadline = '08:45',
+      String bus = 'bus-3',
+      String driver = 'driver-carlos',
+      String route = 'route-aurora',
+      int seats = 20,
+    }) => backend.saveTrip(
+      adminId: _admin,
+      id: id,
+      serviceDate: date,
+      direction: TripDirection.outbound,
+      routeId: route,
+      departureTime: departure,
+      deadlineTime: deadline,
+      busId: bus,
+      driverId: driver,
+      seatLimit: seats,
+    );
+
+    test('motorista em duas viagens no mesmo horário é bloqueado', () {
+      // Carlos já sai às 09:00 com a ida da Aurora.
+      expect(() => save(), _throwsCode('conflict'));
+    });
+
+    test('ônibus em duas viagens no mesmo horário é bloqueado', () {
+      // bus-1 já está na ida da Aurora às 09:00.
+      expect(
+        () => save(
+          bus: 'bus-1',
+          driver: 'driver-renata',
+          departure: '10:00',
+          deadline: '09:30',
+        ),
+        _throwsCode('conflict'),
+      );
+    });
+
+    test('saídas com 90 minutos ou mais de intervalo não conflitam', () {
+      final trip = save(departure: '10:30', deadline: '09:45');
+      expect(trip.serviceDate, '2026-12-01');
+    });
+
+    test('data passada e prazo vencido são recusados', () {
+      expect(
+        () => save(date: '2026-11-30', departure: '18:00', deadline: '17:00'),
+        _throwsCode('validation'),
+      );
+      // 07:00 na Bahia: prazo às 06:50 já passou.
+      expect(
+        () => save(departure: '07:20', deadline: '06:50'),
+        _throwsCode('validation'),
+      );
+    });
+
+    test('limite não fica abaixo do número de confirmados', () {
+      backend.reviewStudent(adminId: _admin, studentId: _lucas, approve: true);
+      backend.confirmTrip(studentId: _maria, tripId: _auroraVolta);
+      backend.confirmTrip(studentId: _lucas, tripId: _auroraVolta);
+      final trip = _trip(_auroraVolta);
+      expect(
+        () => save(
+          id: trip.id,
+          date: trip.serviceDate,
+          departure: trip.departureTime,
+          deadline: '14:15',
+          bus: trip.busId,
+          route: trip.routeId,
+          seats: 1,
+        ),
+        _throwsCode('validation'),
+      );
+    });
+
+    test('mudar horário com confirmados publica aviso para a faculdade', () {
+      backend.confirmTrip(studentId: _maria, tripId: _auroraVolta);
+      final trip = _trip(_auroraVolta);
+      final before = backend.noticesFor(_user(_maria)).length;
+      save(
+        id: trip.id,
+        date: trip.serviceDate,
+        departure: '15:30',
+        deadline: '14:15',
+        bus: trip.busId,
+        route: trip.routeId,
+        seats: trip.seatLimit,
+      );
+      final notices = backend.noticesFor(_user(_maria));
+      expect(notices.length, before + 1);
+      expect(notices.map((n) => n.body).join(), contains('15:30'));
+      // Estudante de outra faculdade não recebe.
+      expect(
+        backend.noticesFor(_user(_joao)).map((n) => n.body).join(),
+        isNot(contains('15:30')),
+      );
+    });
+
+    test('cancelar viagem com confirmados avisa os estudantes', () {
+      backend.confirmTrip(studentId: _maria, tripId: _auroraVolta);
+      backend.cancelTrip(
+        adminId: _admin,
+        tripId: _auroraVolta,
+        reason: 'Ônibus em manutenção',
+      );
+      expect(
+        backend.noticesFor(_user(_maria)).map((n) => n.body).join(),
+        contains('Ônibus em manutenção'),
+      );
+    });
+
+    test('repetir viagem cria as datas e pula conflitos e duplicadas', () {
+      // Ida da Aurora (09:00) repetida de 01/12 (terça) a 14/12, dias úteis.
+      final result = backend.repeatTrip(
+        adminId: _admin,
+        tripId: _auroraIda,
+        fromDate: '2026-12-01',
+        toDate: '2026-12-14',
+        weekdays: {1, 2, 3, 4, 5},
+      );
+      final dates = result.created.map((trip) => trip.serviceDate).toList();
+      // 01/12 é a própria viagem; 02/12 já tem a ida de "amanhã" no seed.
+      expect(dates, isNot(contains('2026-12-01')));
+      expect(dates, isNot(contains('2026-12-02')));
+      expect(dates, contains('2026-12-03'));
+      expect(dates, isNot(contains('2026-12-05'))); // sábado
+      expect(dates, contains('2026-12-14')); // segunda
+      expect(result.skipped.join(), contains('já existe'));
+      final copy = result.created.first;
+      final source = _trip(_auroraIda);
+      expect(copy.departureTime, source.departureTime);
+      expect(copy.driverId, source.driverId);
+      expect(
+        serviceDateTimeToUtc(
+          copy.serviceDate,
+          copy.departureTime,
+        ).difference(copy.boardingDeadlineUtc),
+        serviceDateTimeToUtc(
+          source.serviceDate,
+          source.departureTime,
+        ).difference(source.boardingDeadlineUtc),
+      );
+      // Repetir de novo não duplica.
+      final again = backend.repeatTrip(
+        adminId: _admin,
+        tripId: _auroraIda,
+        fromDate: '2026-12-01',
+        toDate: '2026-12-14',
+        weekdays: {1, 2, 3, 4, 5},
+      );
+      expect(again.created, isEmpty);
+      expect(
+        () => backend.repeatTrip(
+          adminId: _maria,
+          tripId: _auroraIda,
+          fromDate: '2026-12-01',
+          toDate: '2026-12-14',
+          weekdays: {1},
+        ),
+        _throwsCode('forbidden'),
+      );
+    });
+  });
+
+  group('Operação: chamada', () {
+    test('chamada só abre no dia da viagem', () {
+      expect(
+        () => backend.openRollCall(
+          driverUserId: _carlos,
+          tripId: 'trip-aurora-volta-amanha',
+        ),
+        _throwsCode('roll-call-window'),
+      );
+      backend.openRollCall(driverUserId: _carlos, tripId: _auroraVolta);
+    });
+
+    test('com a chamada aberta o estudante não altera a confirmação', () {
+      backend.confirmTrip(studentId: _maria, tripId: _auroraVolta);
+      backend.openRollCall(driverUserId: _carlos, tripId: _auroraVolta);
+      expect(
+        () =>
+            backend.cancelConfirmation(studentId: _maria, tripId: _auroraVolta),
+        _throwsCode('roll-call-open'),
+      );
+    });
+
+    test(
+      'passageiro sem confirmação entra presente e aparece no histórico',
+      () {
+        backend.reviewStudent(
+          adminId: _admin,
+          studentId: _lucas,
+          approve: true,
+        );
+        backend.openRollCall(driverUserId: _carlos, tripId: _auroraVolta);
+        final candidates = backend.walkInCandidates(
+          driverUserId: _carlos,
+          tripId: _auroraVolta,
+        );
+        expect(candidates.map((c) => c.id), contains(_lucas));
+        // Só estudantes da faculdade da viagem.
+        expect(candidates.map((c) => c.id), isNot(contains(_joao)));
+
+        backend.addWalkIn(
+          driverUserId: _carlos,
+          tripId: _auroraVolta,
+          studentId: _lucas,
+        );
+        final entry = backend
+            .boardingList(driverUserId: _carlos, tripId: _auroraVolta)
+            .singleWhere((item) => item.studentId == _lucas);
+        expect(entry.walkIn, isTrue);
+        expect(entry.attendanceStatus, AttendanceStatus.present);
+
+        final history = backend.studentHistory(
+          requesterId: _lucas,
+          studentId: _lucas,
+        );
+        expect(history.single.confirmation.walkIn, isTrue);
+        expect(history.single.attendance?.status, AttendanceStatus.present);
+      },
+    );
+
+    test(
+      'inclusão sem confirmação exige faculdade certa e pode ser desfeita',
+      () {
+        backend.reviewStudent(
+          adminId: _admin,
+          studentId: _lucas,
+          approve: true,
+        );
+        expect(
+          () => backend.addWalkIn(
+            driverUserId: _carlos,
+            tripId: _auroraVolta,
+            studentId: _lucas,
+          ),
+          _throwsCode('roll-call-closed'),
+        );
+        backend.openRollCall(driverUserId: _carlos, tripId: _auroraVolta);
+        expect(
+          () => backend.addWalkIn(
+            driverUserId: _carlos,
+            tripId: _auroraVolta,
+            studentId: _joao,
+          ),
+          _throwsCode('forbidden'),
+        );
+        expect(
+          () => backend.removeWalkIn(
+            driverUserId: _carlos,
+            tripId: _auroraVolta,
+            studentId: _maria,
+          ),
+          _throwsCode('invalid-state'),
+        );
+        backend.addWalkIn(
+          driverUserId: _carlos,
+          tripId: _auroraVolta,
+          studentId: _lucas,
+        );
+        backend.removeWalkIn(
+          driverUserId: _carlos,
+          tripId: _auroraVolta,
+          studentId: _lucas,
+        );
+        expect(
+          backend
+              .boardingList(driverUserId: _carlos, tripId: _auroraVolta)
+              .map((item) => item.studentId),
+          isNot(contains(_lucas)),
+        );
+      },
+    );
+  });
 }
 
 class _RemoteStore extends MemoryStore {

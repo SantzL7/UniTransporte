@@ -51,8 +51,16 @@ Future<FirebaseServices> initFirebase() async {
   );
   final host = emulatorHost;
 
+  // No navegador, uma sessão salva é restaurada antes da conexão com o
+  // emulador e passaria a usar o servidor real do Google. Por isso, na web a
+  // sessão fica só em memória (recarregar a página pede login de novo). No
+  // Android a sessão continua salva.
   final auth = FirebaseAuth.instanceFor(app: app);
   final creatorAuth = FirebaseAuth.instanceFor(app: creatorApp);
+  if (kIsWeb) {
+    await auth.setPersistence(Persistence.NONE);
+    await creatorAuth.setPersistence(Persistence.NONE);
+  }
   await auth.useAuthEmulator(host, 9099);
   await creatorAuth.useAuthEmulator(host, 9099);
 
@@ -63,15 +71,22 @@ Future<FirebaseServices> initFirebase() async {
   await storage.useStorageEmulator(host, 9199);
 
   final gateway = FirebaseAuthGateway(auth, creatorAuth);
-  if (kIsWeb) {
-    // No navegador a sessão salva é restaurada de forma assíncrona.
-    await auth.authStateChanges().first;
+  // Sessões anônimas de versões anteriores não leem mais o banco, e uma
+  // sessão salva de uma conta que não existe mais (banco do emulador
+  // recriado) não pode travar a abertura do app: volta para o login.
+  final restored = auth.currentUser;
+  if (restored != null) {
+    try {
+      if (restored.isAnonymous) throw StateError('sessão anônima');
+      await restored.reload().timeout(const Duration(seconds: 8));
+    } on Object {
+      await auth.signOut();
+    }
   }
-  await gateway.ensureSession();
 
   return FirebaseServices(
     auth: gateway,
-    store: FirestoreStore(firestore),
+    store: FirestoreStore(firestore, auth),
     documents: StorageDocumentStore(storage),
   );
 }

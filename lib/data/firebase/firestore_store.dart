@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:math';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:firebase_auth/firebase_auth.dart';
 
 import '../models.dart';
 import '../store.dart';
@@ -17,10 +18,23 @@ import '../store.dart';
 /// - [remoteChanges] escuta todas as coleções e emite o estado completo
 ///   quando outro aparelho grava algo. As telas são reconstruídas na hora.
 /// - Senhas não vão para o Firestore: quem valida o login é o Firebase Auth.
+/// - Sem login, só o catálogo público (`public/catalogo`: faculdades ativas e
+///   contas fictícias de demonstração) pode ser lido. O restante exige conta,
+///   e os listeners só são ligados depois do login.
 class FirestoreStore extends LocalStore {
-  FirestoreStore(this._db) : clientId = _randomId();
+  FirestoreStore(this._db, this._auth) : clientId = _randomId();
 
   final FirebaseFirestore _db;
+  final FirebaseAuth _auth;
+
+  /// Verdadeiro depois de carregar o banco completo. Sem isso, gravar
+  /// sobrescreveria o banco com o estado parcial do catálogo público.
+  bool _fullLoaded = false;
+
+  DocumentReference<Map<String, Object?>> get _public =>
+      _db.collection('public').doc('catalogo');
+
+  String? _knownPublic;
 
   /// Identifica as gravações deste aparelho, para não reaplicá-las.
   final String clientId;
@@ -62,6 +76,8 @@ class FirestoreStore extends LocalStore {
 
   @override
   Future<String?> load() async {
+    final user = _auth.currentUser;
+    if (user == null || user.isAnonymous) return _loadPublic();
     final meta = await _meta.get();
     if (!meta.exists) return null;
     final results = await Future.wait(
@@ -76,13 +92,63 @@ class FirestoreStore extends LocalStore {
         _known[name]![doc.id] = _canonical(_strip(doc.data()));
       }
     }
+    _fullLoaded = true;
     return _assemble(meta.data()?['version'] as int?);
+  }
+
+  /// Estado mínimo antes do login: faculdades (para o cadastro) e contas
+  /// fictícias (para o login da demonstração).
+  Future<String?> _loadPublic() async {
+    _fullLoaded = false;
+    for (final name in collections) {
+      _known[name]!.clear();
+      _mirror[name]!.clear();
+    }
+    final snapshot = await _public.get();
+    final catalog = snapshot.data();
+    if (catalog == null) return null;
+    return jsonEncode({
+      'version': AppData.schemaVersion,
+      'colleges': catalog['colleges'] ?? const [],
+      'users': catalog['demoUsers'] ?? const [],
+    });
+  }
+
+  static Map<String, Object?> _catalogFrom(Map<String, Object?> json) {
+    final colleges = (json['colleges'] as List<Object?>? ?? const [])
+        .cast<Map<String, Object?>>()
+        .where((college) => college['active'] != false)
+        .toList();
+    final demoUsers = (json['users'] as List<Object?>? ?? const [])
+        .cast<Map<String, Object?>>()
+        .where(
+          (user) =>
+              (user['email'] as String? ?? '').endsWith('@unitransporte.demo'),
+        )
+        .map(
+          (user) => {
+            ..._sanitize('users', user),
+            'phone': '',
+            'rejectionReason': null,
+          },
+        )
+        .toList();
+    return {'colleges': colleges, 'demoUsers': demoUsers};
   }
 
   @override
   Future<void> save(String value) async {
+    if (!_fullLoaded) {
+      throw StateError('Entre com uma conta antes de gravar.');
+    }
     final json = jsonDecode(value) as Map<String, Object?>;
     final writes = <void Function(WriteBatch)>[];
+    final catalog = _catalogFrom(json);
+    final catalogCanonical = _canonical(catalog);
+    if (catalogCanonical != _knownPublic) {
+      _knownPublic = catalogCanonical;
+      writes.add((batch) => batch.set(_public, catalog));
+    }
     for (final name in collections) {
       final items = (json[name] as List<Object?>? ?? const [])
           .cast<Map<String, Object?>>();
@@ -129,6 +195,10 @@ class FirestoreStore extends LocalStore {
     }
   }
 
+  /// Antes de gravar um seed novo (primeiro uso ou restauração): o banco
+  /// completo passa a ser o que for gravado em seguida.
+  void markFullyLoaded() => _fullLoaded = true;
+
   @override
   Future<void> clear() async {
     for (final name in collections) {
@@ -144,6 +214,8 @@ class FirestoreStore extends LocalStore {
       _mirror[name]!.clear();
     }
     await _meta.delete();
+    await _public.delete();
+    _knownPublic = null;
   }
 
   @override
@@ -153,7 +225,16 @@ class FirestoreStore extends LocalStore {
     final controller = StreamController<String>.broadcast();
     _remote = controller;
     final subscriptions = <StreamSubscription<Object?>>[];
-    controller.onListen = () {
+    StreamSubscription<User?>? authSubscription;
+
+    Future<void> detach() async {
+      for (final subscription in subscriptions) {
+        await subscription.cancel();
+      }
+      subscriptions.clear();
+    }
+
+    void attach() {
       for (final name in collections) {
         subscriptions.add(
           _db.collection(name).snapshots().listen((snapshot) {
@@ -175,16 +256,23 @@ class FirestoreStore extends LocalStore {
                 fromOtherDevice = true;
               }
             }
-            if (fromOtherDevice) controller.add(_assemble(null));
+            if (fromOtherDevice && _fullLoaded) {
+              controller.add(_assemble(null));
+            }
           }, onError: controller.addError),
         );
       }
+    }
+
+    controller.onListen = () {
+      authSubscription = _auth.authStateChanges().listen((user) async {
+        await detach();
+        if (user != null && !user.isAnonymous) attach();
+      });
     };
     controller.onCancel = () async {
-      for (final subscription in subscriptions) {
-        await subscription.cancel();
-      }
-      subscriptions.clear();
+      await authSubscription?.cancel();
+      await detach();
       _remote = null;
     };
     return controller.stream;

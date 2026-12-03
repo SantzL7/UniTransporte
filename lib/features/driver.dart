@@ -770,6 +770,15 @@ class RollCallScreen extends ConsumerWidget {
                 ),
               ),
             ),
+          if (!closed && !cancelled && status == RollCallStatus.open)
+            Padding(
+              padding: const EdgeInsets.only(top: 4, bottom: 8),
+              child: OutlinedButton.icon(
+                onPressed: () => _addWalkIn(context, ref, trip.id),
+                icon: const Icon(Icons.person_add_alt_1_outlined),
+                label: const Text('Adicionar passageiro sem confirmação'),
+              ),
+            ),
           if (!closed &&
               !cancelled &&
               status == RollCallStatus.notStarted &&
@@ -869,7 +878,9 @@ class _RollCallEntry extends ConsumerWidget {
                         ),
                       ),
                       Text(
-                        pending
+                        entry.walkIn
+                            ? 'Embarcou sem confirmação'
+                            : pending
                             ? 'Confirmado · ainda sem conferência'
                             : 'Confirmado · conferido',
                         style: theme.textTheme.bodySmall?.copyWith(
@@ -938,6 +949,28 @@ class _RollCallEntry extends ConsumerWidget {
                 ),
               ],
             ),
+            if (entry.walkIn && enabled)
+              Align(
+                alignment: Alignment.centerRight,
+                child: TextButton.icon(
+                  onPressed: () {
+                    try {
+                      controller.mutate(
+                        () => backend.removeWalkIn(
+                          driverUserId: user.id,
+                          tripId: trip.id,
+                          studentId: entry.studentId,
+                        ),
+                      );
+                      showSuccessSnack(context, '${entry.name} removido(a).');
+                    } on Object catch (error) {
+                      showErrorSnack(context, error);
+                    }
+                  },
+                  icon: const Icon(Icons.undo, size: 18),
+                  label: const Text('Remover (incluído por engano)'),
+                ),
+              ),
             if (entry.attendanceUpdatedAtUtc != null) ...[
               const SizedBox(height: 6),
               Text(
@@ -961,4 +994,125 @@ String _stopLabel(Stop stop, BusRoute route, Trip trip) {
     departureTime: trip.departureTime,
   );
   return time == null ? stop.name : '${stop.name} · $time';
+}
+
+/// Escolhe um estudante aprovado da faculdade da viagem que embarcou sem ter
+/// confirmado. A busca filtra pelo nome.
+Future<void> _addWalkIn(
+  BuildContext context,
+  WidgetRef ref,
+  String tripId,
+) async {
+  final controller = ref.read(appControllerProvider);
+  final user = controller.currentUser;
+  if (user == null) return;
+  final List<({String id, String name})> candidates;
+  try {
+    candidates = controller.backend.walkInCandidates(
+      driverUserId: user.id,
+      tripId: tripId,
+    );
+  } on Object catch (error) {
+    showErrorSnack(context, error);
+    return;
+  }
+  final chosen = await showModalBottomSheet<({String id, String name})>(
+    context: context,
+    isScrollControlled: true,
+    showDragHandle: true,
+    builder: (context) => _WalkInPicker(candidates: candidates),
+  );
+  if (chosen == null || !context.mounted) return;
+  try {
+    controller.mutate(
+      () => controller.backend.addWalkIn(
+        driverUserId: user.id,
+        tripId: tripId,
+        studentId: chosen.id,
+      ),
+    );
+    showSuccessSnack(context, '${chosen.name} incluído(a) como presente.');
+  } on Object catch (error) {
+    showErrorSnack(context, error);
+  }
+}
+
+class _WalkInPicker extends StatefulWidget {
+  const _WalkInPicker({required this.candidates});
+
+  final List<({String id, String name})> candidates;
+
+  @override
+  State<_WalkInPicker> createState() => _WalkInPickerState();
+}
+
+class _WalkInPickerState extends State<_WalkInPicker> {
+  String _query = '';
+
+  @override
+  Widget build(BuildContext context) {
+    final query = _query.trim().toLowerCase();
+    final visible = widget.candidates
+        .where((item) => item.name.toLowerCase().contains(query))
+        .toList();
+    return Padding(
+      padding: EdgeInsets.fromLTRB(
+        16,
+        0,
+        16,
+        16 + MediaQuery.viewInsetsOf(context).bottom,
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(
+            'Passageiro sem confirmação',
+            style: Theme.of(context).textTheme.titleMedium
+                ?.copyWith(fontWeight: FontWeight.w700),
+          ),
+          const SizedBox(height: 4),
+          Text(
+            'Estudantes aprovados desta faculdade que não confirmaram. '
+            'O embarque fica registrado como presente.',
+            style: Theme.of(context).textTheme.bodySmall,
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            autofocus: true,
+            decoration: const InputDecoration(
+              prefixIcon: Icon(Icons.search),
+              labelText: 'Buscar pelo nome',
+            ),
+            onChanged: (value) => setState(() => _query = value),
+          ),
+          const SizedBox(height: 8),
+          ConstrainedBox(
+            constraints: BoxConstraints(
+              maxHeight: MediaQuery.sizeOf(context).height * 0.45,
+            ),
+            child: visible.isEmpty
+                ? const Padding(
+                    padding: EdgeInsets.all(24),
+                    child: Text(
+                      'Nenhum estudante encontrado.',
+                      textAlign: TextAlign.center,
+                    ),
+                  )
+                : ListView(
+                    shrinkWrap: true,
+                    children: [
+                      for (final item in visible)
+                        ListTile(
+                          leading: const Icon(Icons.person_outline),
+                          title: Text(item.name),
+                          onTap: () => Navigator.pop(context, item),
+                        ),
+                    ],
+                  ),
+          ),
+        ],
+      ),
+    );
+  }
 }

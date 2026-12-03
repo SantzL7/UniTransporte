@@ -53,8 +53,8 @@ Toda operação recebe o `id` do usuário autenticado, que no backend remoto vem
 | `pendingStudents`, `reviewedStudents` | admin | — | lista | `forbidden` |
 | `reviewStudent` | admin | `studentId`, `approve`, `reason`, decisões por documento | conta revisada | `invalid-state` se não pendente; `validation` se rejeitar sem motivo (≥ 5 caracteres). Grava autor, horário e auditoria |
 | `eligibleTrips` | estudante aprovado | — | viagens `scheduled` da faculdade do estudante, de hoje em diante | `account-pending`, `forbidden` |
-| `confirmTrip` | estudante aprovado da faculdade | `tripId` | `Confirmation` | `trip-cancelled`, `forbidden`, `deadline`, `capacity`. Idempotente: repetir devolve o mesmo registro |
-| `cancelConfirmation` | estudante aprovado | `tripId` | `Confirmation?` | `trip-cancelled`, `deadline`. Idempotente. Não afeta o outro trecho |
+| `confirmTrip` | estudante aprovado da faculdade | `tripId` | `Confirmation` | `trip-cancelled`, `forbidden`, `deadline`, `capacity`, `roll-call-open`. Idempotente: repetir devolve o mesmo registro |
+| `cancelConfirmation` | estudante aprovado | `tripId` | `Confirmation?` | `trip-cancelled`, `deadline`, `roll-call-open`. Idempotente. Não afeta o outro trecho |
 | `studentHistory` | titular ou admin | `studentId` | confirmações + presença + nome da rota | `forbidden` |
 | `tripInfo` | estudante aprovado da faculdade da viagem, motorista da viagem, admin | `tripId` | `TripInfo`: viagem, rota, ônibus, faculdade, motorista (contato), confirmados, chamada | `forbidden` |
 | `studentTripStatus` | o próprio estudante, o motorista da viagem, admin | `tripId`, `studentId` | confirmação + presença do estudante naquela viagem | `forbidden` |
@@ -66,12 +66,15 @@ Toda operação recebe o `id` do usuário autenticado, que no backend remoto vem
 | `demoAccounts` | público, **somente em build de debug** | — | contas fictícias da tela de login (vazio em release) | — |
 | `driverTrips` | motorista ativo | — | viagens atribuídas | `forbidden` |
 | `boardingList` | motorista da viagem | `tripId` | confirmados + status de presença | `forbidden` |
-| `openRollCall` | motorista da viagem | `tripId` | `RollCall` | `forbidden`, `trip-cancelled`, `roll-call-closed` |
+| `openRollCall` | motorista da viagem | `tripId` | `RollCall` | `forbidden`, `trip-cancelled`, `roll-call-closed`, `roll-call-window` (só no dia da viagem, America/Bahia) |
 | `markAttendance` | motorista da viagem, chamada aberta | `tripId`, `studentId`, `present`/`absent` | — | `roll-call-closed`, `not-confirmed`, `trip-cancelled` |
+| `walkInCandidates` | motorista da viagem, chamada aberta | `tripId` | id e nome dos estudantes aprovados da faculdade que não estão na lista | `forbidden`, `roll-call-closed` |
+| `addWalkIn` / `removeWalkIn` | motorista da viagem, chamada aberta | `tripId`, `studentId` | — | `forbidden` (outra faculdade ou não aprovado), `capacity`, `invalid-state`. Cria a `Confirmation` com `walkIn: true` e a presença `present`; remover só vale para inclusões `walkIn` |
 | `closeRollCall` | motorista da viagem | `tripId` | — | `pending-attendance` (lista os nomes pendentes) |
 | `adminCorrectAttendance` | admin | `tripId`, `studentId`, status, motivo | — | `validation`; auditado |
-| `saveCollege`, `saveBus`, `createDriver`, `saveDriver`, `saveRoute`, `saveTrip` | admin | dados da entidade | entidade | `validation`, `not-found`; auditado |
-| `cancelTrip` | admin | `tripId`, motivo | `Trip` cancelada | `invalid-state`; auditado; bloqueia confirmação, cancelamento e chamada |
+| `saveCollege`, `saveBus`, `createDriver`, `saveDriver`, `saveRoute`, `saveTrip` | admin | dados da entidade | entidade | `validation`, `not-found`; auditado. `saveTrip` também recusa data passada, prazo já vencido e limite abaixo dos confirmados, e gera `conflict` quando o motorista ou o ônibus já têm outra saída a menos de 90 minutos no mesmo dia. Mudar data, horário ou rota de uma viagem com confirmados gera aviso para a faculdade |
+| `cancelTrip` | admin | `tripId`, motivo | `Trip` cancelada | `invalid-state`; auditado; bloqueia confirmação, cancelamento e chamada; avisa os confirmados com o motivo |
+| `repeatTrip` | admin | `tripId`, período (até 120 dias), dias da semana (1 = seg ... 7 = dom) | `TripRepeatResult`: viagens criadas e datas puladas, com o motivo | `validation`, `forbidden`; auditado; pula datas com conflito, prazo vencido ou com a mesma rota e sentido já programados |
 | `publishNotice`, `updateNotice` | admin | título, texto, público, faculdade opcional | `Notice` | `validation`; auditado |
 | `noticesFor` | qualquer usuário | — | avisos ativos para o perfil e a faculdade | — |
 | `dashboardStats`, `tripReport`, `auditEntries` | admin | — / `tripId` | indicadores, frequência, auditoria | `forbidden` |
@@ -116,11 +119,11 @@ As telas capturam `AppException` e mostram `message` num `SnackBar` (`showErrorS
 
 | Peça | Implementação | Arquivo |
 | --- | --- | --- |
-| Identidade | Firebase Auth (e-mail e senha). O perfil é localizado pelo e-mail autenticado (`accountForEmail`). Sem login, a sessão é anônima e só lê. Contas novas são criadas numa segunda instância do Firebase, para o admin não perder a sessão ao cadastrar um motorista. | `lib/data/firebase/firebase_auth_gateway.dart` |
+| Identidade | Firebase Auth (e-mail e senha). O perfil é localizado pelo e-mail autenticado (`accountForEmail`). Depois do login, o app carrega o banco completo (`reloadFromStore`). Ao sair, volta ao catálogo público. No navegador, a sessão fica só em memória. Contas novas são criadas numa segunda instância do Firebase, para o admin não perder a sessão ao cadastrar um motorista. | `lib/data/firebase/firebase_auth_gateway.dart` |
 | Banco | Cloud Firestore. Cada entidade do `AppData` é um documento em `{coleção}/{id}`, com `_order`, `_writer` e `_updatedAt` para a sincronização. `meta/estado` guarda a versão do formato. Grava só as diferenças, em lotes de até 450 operações. `passwordSalt` e `passwordHash` são gravados vazios. | `lib/data/firebase/firestore_store.dart` |
 | Tempo real | Um listener por coleção. Uma alteração de outro aparelho recompõe o estado, `LocalBackend.changes` emite e as telas são reconstruídas. | idem |
 | Documentos | Cloud Storage em `documentos/{id}`, até 2 MB. | `lib/data/firebase/storage_document_store.dart` |
-| Regras | Firestore: leitura com qualquer sessão; escrita só com conta de e-mail e senha. Storage: leitura e escrita só com conta de e-mail e senha. | `firestore.rules`, `storage.rules` |
+| Regras | Firestore: sem login, só `public/catalogo` (faculdades ativas e contas fictícias, sem telefone); o restante exige conta com e-mail e senha para ler e gravar. Storage: leitura e escrita só com conta. | `firestore.rules`, `storage.rules` |
 
 Fluxo de cadastro: `registerStudent(dryRun: true)` valida → o Auth cria a credencial → o app entra com ela → `registerStudent` grava. Se a gravação falhar, a credencial é descartada. O motorista segue o mesmo fluxo com `createDriver(dryRun: true)`.
 
@@ -128,6 +131,6 @@ Erros: as falhas do Auth viram `AppException` (`auth`, `email-in-use`, `validati
 
 Limitações conhecidas, que são os próximos passos:
 
-1. As regras de negócio rodam no app. O Firestore só garante que quem grava tem conta. O destino são Cloud Functions com as operações da seção 4.
+1. As regras de negócio rodam no app. O Firestore só garante que quem lê ou grava tem conta, e qualquer conta lê o banco inteiro. O destino é ligar o `uid` ao cadastro e filtrar a leitura por perfil. O destino são Cloud Functions com as operações da seção 4.
 2. Gravações simultâneas de dois aparelhos no mesmo documento seguem "a última vale". No mesmo aparelho, a unicidade (`tripId`, `studentId`) continua garantida pela seção 5.
 
