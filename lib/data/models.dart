@@ -321,7 +321,13 @@ class Trip {
     this.status = TripStatus.scheduled,
     this.notes,
     required this.createdAtUtc,
+    this.serverConfirmed,
   });
+
+  /// Total de confirmados mantido pelo servidor (Firestore). O estudante só
+  /// lê as próprias confirmações, então as vagas vêm deste contador. Não é
+  /// gravado pelo app: o servidor o mantém.
+  final int? serverConfirmed;
 
   final String id;
   final String serviceDate;
@@ -363,6 +369,7 @@ class Trip {
     status: status ?? this.status,
     notes: notes ?? this.notes,
     createdAtUtc: createdAtUtc,
+    serverConfirmed: serverConfirmed,
   );
 
   Map<String, Object?> toJson() => {
@@ -395,6 +402,7 @@ class Trip {
     status: TripStatus.values.byName(json['status']! as String),
     notes: json['notes'] as String?,
     createdAtUtc: _dateFromJson(json['createdAtUtc']),
+    serverConfirmed: (json['serverConfirmed'] as num?)?.toInt(),
   );
 }
 
@@ -415,7 +423,19 @@ class UserAccount {
     this.rejectionReason,
     this.reviewedBy,
     this.reviewedAtUtc,
+    this.authUid,
+    this.privacyConsentAtUtc,
+    this.deletionRequestedAtUtc,
   });
+
+  /// Conta correspondente no Firebase Auth (vínculo usado pelas regras).
+  final String? authUid;
+
+  /// Quando o titular aceitou o termo de uso e privacidade (LGPD).
+  final DateTime? privacyConsentAtUtc;
+
+  /// Pedido do titular para excluir os dados (LGPD, art. 18).
+  final DateTime? deletionRequestedAtUtc;
 
   final String id;
   final String name;
@@ -448,8 +468,14 @@ class UserAccount {
     String? reviewedBy,
     DateTime? reviewedAtUtc,
     DateTime? updatedAtUtc,
+    String? authUid,
+    DateTime? deletionRequestedAtUtc,
   }) => UserAccount(
     id: id,
+    authUid: authUid ?? this.authUid,
+    privacyConsentAtUtc: privacyConsentAtUtc,
+    deletionRequestedAtUtc:
+        deletionRequestedAtUtc ?? this.deletionRequestedAtUtc,
     name: name ?? this.name,
     email: email,
     phone: phone ?? this.phone,
@@ -484,10 +510,22 @@ class UserAccount {
     'reviewedAtUtc': reviewedAtUtc == null ? null : _dateToJson(reviewedAtUtc!),
     'createdAtUtc': _dateToJson(createdAtUtc),
     'updatedAtUtc': _dateToJson(updatedAtUtc),
+    if (authUid != null) 'authUid': authUid,
+    if (privacyConsentAtUtc != null)
+      'privacyConsentAtUtc': _dateToJson(privacyConsentAtUtc!),
+    if (deletionRequestedAtUtc != null)
+      'deletionRequestedAtUtc': _dateToJson(deletionRequestedAtUtc!),
   };
 
   factory UserAccount.fromJson(Map<String, Object?> json) => UserAccount(
     id: json['id']! as String,
+    authUid: json['authUid'] as String?,
+    privacyConsentAtUtc: json['privacyConsentAtUtc'] == null
+        ? null
+        : _dateFromJson(json['privacyConsentAtUtc']),
+    deletionRequestedAtUtc: json['deletionRequestedAtUtc'] == null
+        ? null
+        : _dateFromJson(json['deletionRequestedAtUtc']),
     name: json['name']! as String,
     email: json['email']! as String,
     phone: json['phone']! as String,

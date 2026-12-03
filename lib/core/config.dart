@@ -30,9 +30,41 @@ const String firebaseProjectId = String.fromEnvironment(
   defaultValue: 'demo-unitransporte',
 );
 
-/// Modo demonstração: builds de debug ou `DEMO_MODE=true`.
+/// Modo demonstração: builds de debug ou `DEMO_MODE=true`. Nunca no projeto
+/// real da nuvem, a menos que `DEMO_MODE=true` seja passado de propósito.
 bool get demoMode {
   var debug = false;
   assert(debug = true);
-  return debug || demoModeFlag;
+  return (debug && !firebaseCloud) || demoModeFlag;
 }
+
+/// `FIREBASE_ENV=cloud`: usa um projeto real do Firebase na nuvem, em vez do
+/// Emulator Suite. As opções do projeto vêm de `--dart-define-from-file`
+/// (arquivo fora do Git, veja o README).
+bool get firebaseCloud =>
+    const String.fromEnvironment('FIREBASE_ENV') == 'cloud';
+
+const String firebaseApiKey = String.fromEnvironment('FIREBASE_API_KEY');
+const String firebaseAndroidAppId = String.fromEnvironment(
+  'FIREBASE_ANDROID_APP_ID',
+);
+const String firebaseWebAppId = String.fromEnvironment('FIREBASE_WEB_APP_ID');
+const String firebaseSenderId = String.fromEnvironment('FIREBASE_SENDER_ID');
+const String firebaseAuthDomain = String.fromEnvironment(
+  'FIREBASE_AUTH_DOMAIN',
+);
+
+/// SHA-256 do e-mail do primeiro administrador do piloto (minúsculo, sem
+/// espaços). Só ele pode criar o primeiro cadastro de administração, e só
+/// enquanto o banco está vazio (veja firestore.rules). O app guarda só o
+/// hash, para o e-mail não ficar exposto no app distribuído.
+const String firstAdminEmailSha256 = String.fromEnvironment(
+  'FIRST_ADMIN_EMAIL_SHA256',
+);
+
+/// `DOCUMENTS=false`: o cadastro não pede comprovantes (piloto com alunos
+/// reais, sem guardar documentos pessoais).
+const bool documentsEnabled = bool.fromEnvironment(
+  'DOCUMENTS',
+  defaultValue: true,
+);

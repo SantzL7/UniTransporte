@@ -131,8 +131,21 @@ Fluxo de cadastro: `registerStudent(dryRun: true)` valida → o Auth cria a cred
 
 Erros: as falhas do Auth viram `AppException` (`auth`, `email-in-use`, `validation`, `unavailable`). As falhas de gravação no Firestore ou no Storage chegam por `LocalBackend.persistErrors` e aparecem num `SnackBar` em qualquer tela.
 
+Leitura por perfil (piloto): o app pede ao servidor só o que o perfil pode ler, e as regras recusam qualquer outra consulta.
+
+| Coleção | Estudante aprovado | Motorista | Administração |
+| --- | --- | --- | --- |
+| `users` | só o próprio | só o próprio | todos |
+| `publicProfiles` (nome, perfil, status, faculdade) | equipe e o próprio | todos | todos |
+| `trips` | `collegeId` = a sua | `driverId` = o seu | todas |
+| `confirmations`, `attendances` | `studentId` = o seu | `_driverId` = o seu | todas |
+| `rollCalls` | `_collegeId` = a sua | `_driverId` = o seu | todas |
+| `colleges`, `routes`, `buses`, `drivers`, `notices` | sim | sim | sim |
+| `audit` | não | não | sim |
+
+`accounts/{uid}` (perfil, status, faculdade, motorista) é o índice das regras. Confirmação de estudante exige faculdade certa, viagem programada, `request.time` antes de `boardingDeadlineUtc` e o total `trips/{id}._confirmed` ajustado de 1 em 1 no mesmo lote, sem passar de `seatLimit`.
+
 Limitações conhecidas, que são os próximos passos:
 
-1. As regras de negócio rodam no app. O Firestore só garante que quem lê ou grava tem conta, e qualquer conta lê o banco inteiro. O destino é ligar o `uid` ao cadastro e filtrar a leitura por perfil. O destino são Cloud Functions com as operações da seção 4.
-2. Gravações simultâneas de dois aparelhos no mesmo documento seguem "a última vale". No mesmo aparelho, a unicidade (`tripId`, `studentId`) continua garantida pela seção 5.
-
+1. Algumas regras de negócio ainda rodam só no app: a janela da chamada (só no dia), o bloqueio da confirmação com a chamada aberta e os conflitos de agenda. O destino são Cloud Functions, que exigem o plano Blaze.
+2. Gravações simultâneas de dois aparelhos no mesmo documento seguem "a última vale". O total de confirmados não sofre com isso: ele usa incremento atômico.

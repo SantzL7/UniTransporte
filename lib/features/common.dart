@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../core/config.dart';
+import '../core/format.dart';
 import '../data/controller.dart';
 import '../data/models.dart';
 import 'auth.dart';
@@ -161,13 +162,70 @@ class ProfileView extends ConsumerWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const InfoLine(
+              InfoLine(
                 icon: Icons.lock_outline,
-                label: 'Documentos',
-                value:
-                    'Armazenados em área privada. Somente o titular e a equipe '
-                    'de revisão acessam.',
+                label: 'Meus dados',
+                value: documentsEnabled
+                    ? 'Cadastro e comprovantes em área privada. Somente você e '
+                          'a administração acessam; o motorista vê só o seu '
+                          'nome na lista das viagens dele.'
+                    : 'Somente você e a administração acessam o seu cadastro; '
+                          'o motorista vê só o seu nome na lista das viagens '
+                          'dele. Nenhum documento pessoal é guardado.',
               ),
+              if (user.privacyConsentAtUtc != null)
+                InfoLine(
+                  icon: Icons.fact_check_outlined,
+                  label: 'Termo de uso e privacidade',
+                  value:
+                      'Aceito em ${formatDateTime(user.privacyConsentAtUtc!)}',
+                ),
+              TextButton.icon(
+                onPressed: () => showPrivacyTerms(context),
+                icon: const Icon(Icons.description_outlined, size: 18),
+                label: const Text('Ler o termo de uso e privacidade'),
+              ),
+              if (user.role != UserRole.admin)
+                user.deletionRequestedAtUtc != null
+                    ? InfoLine(
+                        icon: Icons.hourglass_top,
+                        label: 'Exclusão dos dados',
+                        value:
+                            'Pedido enviado em '
+                            '${formatDateTime(user.deletionRequestedAtUtc!)}. '
+                            'A administração vai concluir a exclusão.',
+                      )
+                    : TextButton.icon(
+                        onPressed: () async {
+                          final confirmed = await confirmAction(
+                            context,
+                            title: 'Pedir exclusão dos dados',
+                            message:
+                                'A administração será avisada e excluirá seu '
+                                'cadastro. Você perderá o acesso ao transporte '
+                                'pelo app. Deseja continuar?',
+                            confirmLabel: 'Pedir exclusão',
+                            destructive: true,
+                          );
+                          if (!confirmed || !context.mounted) return;
+                          try {
+                            ref
+                                .read(appControllerProvider.notifier)
+                                .requestDataDeletion();
+                            showSuccessSnack(
+                              context,
+                              'Pedido de exclusão enviado à administração.',
+                            );
+                          } on Object catch (error) {
+                            showErrorSnack(context, error);
+                          }
+                        },
+                        icon: const Icon(
+                          Icons.person_remove_outlined,
+                          size: 18,
+                        ),
+                        label: const Text('Pedir exclusão dos meus dados'),
+                      ),
               InfoLine(
                 icon: Icons.verified_user_outlined,
                 label: 'Permissões',

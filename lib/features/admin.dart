@@ -113,6 +113,27 @@ class AdminDashboardView extends ConsumerWidget {
             ),
           ],
         ),
+        if (backend.deletionRequests(user.id).isNotEmpty) ...[
+          const SizedBox(height: 16),
+          SectionCard(
+            title: 'Pedidos de exclusão de dados (LGPD)',
+            subtitle:
+                'Atenda em até 15 dias: exclua o cadastro e mantenha só o '
+                'que a instituição for obrigada a guardar.',
+            child: Column(
+              children: [
+                for (final requester in backend.deletionRequests(user.id))
+                  InfoLine(
+                    icon: Icons.person_remove_outlined,
+                    label: requester.name,
+                    value:
+                        '${requester.email} · pedido em '
+                        '${formatDateTime(requester.deletionRequestedAtUtc!)}',
+                  ),
+              ],
+            ),
+          ),
+        ],
         const SizedBox(height: 16),
         SectionCard(
           title: 'Fila de aprovação',

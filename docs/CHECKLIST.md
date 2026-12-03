@@ -96,7 +96,11 @@ Baseado nos requisitos e critérios de aceite do projeto. Legenda: `[x]` impleme
 - [x] Versão do formato e migração
 - [x] Dados fictícios reproduzíveis, com opção de reset (`RESET_DEMO`)
 - [x] Firestore (coleções por entidade, tempo real) e Storage, com regras de segurança
-- [ ] Regras de negócio em Cloud Functions (hoje validadas no app)
+- [x] Leitura restrita por perfil no servidor (estudante, motorista, administração), com 22 testes de regras
+- [x] Prazo e lotação da confirmação conferidos pelo servidor (regras + contador por viagem)
+- [x] Termo de uso e privacidade (LGPD) no cadastro, pedido de exclusão dos dados e piloto sem documentos
+- [x] Projeto real `unitransporte-piloto` (São Paulo, plano Spark) com as regras publicadas
+- [ ] Regras de negócio restantes em Cloud Functions (exige o plano Blaze)
 - [x] Firebase Emulator Suite para execução local (projeto `demo-unitransporte`)
 - [x] Falha de rede no login (`unavailable`) e falha de gravação avisadas na tela
 

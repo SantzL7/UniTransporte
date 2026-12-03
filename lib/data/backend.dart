@@ -77,6 +77,8 @@ class LocalBackend {
     required this.store,
     required this.clock,
     DocumentStore? documentStore,
+    this.requireDocuments = true,
+    this.requirePrivacyConsent = false,
   }) : documentStore = documentStore ?? MemoryDocumentStore() {
     _remoteSubscription = store.remoteChanges.listen(_applyRemote);
   }
@@ -84,6 +86,16 @@ class LocalBackend {
   final AppData data;
   final LocalStore store;
   final Clock clock;
+
+  /// Exige os três comprovantes no cadastro. No piloto com alunos reais os
+  /// comprovantes ficam desligados (minimização de dados, LGPD).
+  final bool requireDocuments;
+
+  /// Exige o aceite do termo de uso e privacidade no cadastro.
+  final bool requirePrivacyConsent;
+
+  /// Versão do termo de uso e privacidade aceito no cadastro.
+  static const privacyTermsVersion = '2026-12';
 
   /// Conteúdo privado dos comprovantes (fora do estado principal).
   final DocumentStore documentStore;
@@ -128,7 +140,56 @@ class LocalBackend {
     await _persistErrors.close();
   }
 
-  void _persist() => _report(store.save(data.encode()));
+  Future<void> _lastSave = Future.value();
+
+  void _persist() {
+    final previous = _lastSave;
+    // Gravações em ordem: a próxima só começa depois da anterior.
+    final next = previous.then((_) => store.save(data.encode()));
+    _lastSave = next.catchError((Object _) {});
+    _report(next);
+  }
+
+  /// Espera as gravações pendentes chegarem ao servidor.
+  Future<void> flush() => _lastSave;
+
+  /// Primeiro administrador de um banco vazio (projeto real do piloto). A
+  /// conta já existe no provedor de identidade; aqui nasce o cadastro.
+  UserAccount bootstrapFirstAdmin({
+    required String email,
+    required String authUid,
+  }) {
+    if (data.users.any((user) => user.role == UserRole.admin)) {
+      throw const AppException(
+        'O sistema já tem administração cadastrada.',
+        code: 'forbidden',
+      );
+    }
+    final now = clock.nowUtc();
+    final admin = UserAccount(
+      id: _newId('user'),
+      name: 'Administração',
+      email: email.trim().toLowerCase(),
+      phone: '',
+      passwordSalt: '',
+      passwordHash: '',
+      role: UserRole.admin,
+      status: AccountStatus.approved,
+      createdAtUtc: now,
+      updatedAtUtc: now,
+      authUid: authUid,
+    );
+    data.users.add(admin);
+    _audit(
+      actor: admin,
+      action: 'Iniciar sistema',
+      entity: 'usuario',
+      entityId: admin.id,
+      details: 'Primeiro administrador do piloto.',
+    );
+    _persist();
+    return admin;
+  }
 
   void _report(Future<void> future) {
     unawaited(
@@ -298,6 +359,15 @@ class LocalBackend {
       );
     }
     final seed = buildSeed(clock.nowUtc());
+    // Mantém o vínculo com as contas do Firebase Auth (mesmos e-mails).
+    final uids = {
+      for (final user in data.users)
+        if (user.authUid != null) user.email: user.authUid!,
+    };
+    for (var i = 0; i < seed.users.length; i++) {
+      final uid = uids[seed.users[i].email];
+      if (uid != null) seed.users[i] = seed.users[i].copyWith(authUid: uid);
+    }
     await storeSeedDocuments(seed, documentStore);
     data.replaceWith(seed);
     await store.save(data.encode());
@@ -355,8 +425,16 @@ class LocalBackend {
     required String collegeId,
     required List<PickedDocument> documents,
     bool dryRun = false,
+    bool privacyConsent = false,
+    String? authUid,
   }) {
     final cleanName = name.trim();
+    if (requirePrivacyConsent && !privacyConsent) {
+      throw const AppException(
+        'Leia e aceite o termo de uso e privacidade para continuar.',
+        code: 'consent-required',
+      );
+    }
     final cleanEmail = email.trim().toLowerCase();
     final cleanPhone = phone.trim();
 
@@ -393,7 +471,7 @@ class LocalBackend {
     }
     final presentTypes = documents.map((doc) => doc.type).toSet();
     for (final type in DocumentType.values) {
-      if (!presentTypes.contains(type)) {
+      if (requireDocuments && !presentTypes.contains(type)) {
         throw AppException(
           'Envie o documento: ${type.label}.',
           code: 'missing-document',
@@ -416,6 +494,8 @@ class LocalBackend {
       collegeId: collegeId,
       createdAtUtc: now,
       updatedAtUtc: now,
+      authUid: authUid,
+      privacyConsentAtUtc: privacyConsent ? now : null,
     );
     // `dryRun`: só valida (usado antes de criar a conta no Firebase Auth).
     if (dryRun) return student;
@@ -562,6 +642,29 @@ class LocalBackend {
       ),
     );
     _persist();
+  }
+
+  /// Pedido do titular para excluir os próprios dados (LGPD, art. 18). A
+  /// administração vê o pedido e conclui a exclusão, preservando apenas o
+  /// que a lei obriga a manter.
+  void requestDataDeletion(String userId) {
+    final user = _userById(userId);
+    if (user.deletionRequestedAtUtc != null) return;
+    _replaceUser(
+      user.copyWith(
+        deletionRequestedAtUtc: clock.nowUtc(),
+        updatedAtUtc: clock.nowUtc(),
+      ),
+    );
+    _persist();
+  }
+
+  /// Contas com pedido de exclusão de dados ainda registradas.
+  List<UserAccount> deletionRequests(String adminId) {
+    requireAdmin(adminId);
+    return data.users
+        .where((user) => user.deletionRequestedAtUtc != null)
+        .toList();
   }
 
   List<StudentDocument> documentsFor({
@@ -763,13 +866,23 @@ class LocalBackend {
     return null;
   }
 
-  int _confirmedCount(String tripId) => data.confirmations
-      .where(
-        (item) =>
-            item.tripId == tripId &&
-            item.status == ConfirmationStatus.confirmed,
-      )
-      .length;
+  /// Confirmados na viagem. No Firebase o estudante só lê as próprias
+  /// confirmações: o total vem do contador mantido pelo servidor.
+  int _confirmedCount(String tripId) {
+    final local = data.confirmations
+        .where(
+          (item) =>
+              item.tripId == tripId &&
+              item.status == ConfirmationStatus.confirmed,
+        )
+        .length;
+    Trip? trip;
+    for (final item in data.trips) {
+      if (item.id == tripId) trip = item;
+    }
+    final server = trip?.serverConfirmed ?? 0;
+    return server > local ? server : local;
+  }
 
   /// Situação de um estudante numa viagem (confirmação + presença). Libera
   /// o próprio estudante, o motorista atribuído à viagem e a administração.
@@ -1507,6 +1620,7 @@ class LocalBackend {
     required String password,
     bool active = true,
     bool dryRun = false,
+    String? authUid,
   }) {
     final admin = requireAdmin(adminId);
     final cleanEmail = email.trim().toLowerCase();
@@ -1554,6 +1668,7 @@ class LocalBackend {
       updatedAtUtc: now,
       reviewedBy: admin.id,
       reviewedAtUtc: now,
+      authUid: authUid,
     );
     // `dryRun`: só valida (usado antes de criar a conta no Firebase Auth).
     if (dryRun) return driver;

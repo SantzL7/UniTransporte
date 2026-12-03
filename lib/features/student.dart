@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../core/config.dart';
 import '../core/format.dart';
 import '../core/theme.dart';
 import '../data/backend.dart';
@@ -212,14 +213,16 @@ class _RegistrationStatusView extends ConsumerWidget {
                   ),
                 ),
               ],
-              const SizedBox(height: 16),
-              Text(
-                'Documentos',
-                style: theme.textTheme.titleSmall?.copyWith(
-                  fontWeight: FontWeight.w700,
+              if (docs.isNotEmpty) ...[
+                const SizedBox(height: 16),
+                Text(
+                  'Documentos',
+                  style: theme.textTheme.titleSmall?.copyWith(
+                    fontWeight: FontWeight.w700,
+                  ),
                 ),
-              ),
-              const SizedBox(height: 4),
+                const SizedBox(height: 4),
+              ],
               ...docs.map(
                 (doc) => InfoLine(
                   icon: doc.status == DocumentStatus.approved
@@ -260,7 +263,9 @@ class _RegistrationStatusView extends ConsumerWidget {
               InfoLine(
                 icon: Icons.fact_check_outlined,
                 label: '1. Revisão',
-                value: 'A administração confere seus dados e documentos.',
+                value: documentsEnabled
+                    ? 'A administração confere seus dados e documentos.'
+                    : 'A administração confere seus dados com a faculdade.',
               ),
               InfoLine(
                 icon: Icons.notifications_active_outlined,

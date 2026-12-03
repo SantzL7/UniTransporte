@@ -318,6 +318,7 @@ class _SignupScreenState extends ConsumerState<SignupScreen> {
   final _phone = TextEditingController();
   final _password = TextEditingController();
   final Map<DocumentType, PickedDocument> _picked = {};
+  bool _consent = false;
   String? _collegeId;
   bool _obscure = true;
   bool _submitting = false;
@@ -422,6 +423,7 @@ class _SignupScreenState extends ConsumerState<SignupScreen> {
           password: _password.text,
           collegeId: _collegeId!,
           documents: _picked.values.toList(),
+          privacyConsent: _consent,
         );
         if (mounted) {
           showSuccessSnack(
@@ -591,82 +593,94 @@ class _SignupScreenState extends ConsumerState<SignupScreen> {
                         ],
                       ),
                     ),
-                    const SizedBox(height: 14),
-                    SectionCard(
-                      title: 'Documentos',
-                      subtitle:
-                          'Arquivos ficam privados: apenas você e a equipe de '
-                          'revisão podem acessar.',
-                      child: Column(
-                        children: [
-                          if (demoMode) const _DemoPrivacyNotice(),
-                          ...DocumentType.values.map((type) {
-                            final picked = _picked[type];
-                            final matches = existingDocs
-                                .where((doc) => doc.type == type)
-                                .toList();
-                            final existing = matches.isEmpty
-                                ? null
-                                : matches.first;
-                            final fileName =
-                                picked?.fileName ?? existing?.fileName;
-                            return Padding(
-                              padding: const EdgeInsets.only(bottom: 10),
-                              child: Row(
-                                children: [
-                                  Icon(
-                                    picked != null || existing != null
-                                        ? Icons.check_circle_outline
-                                        : Icons.upload_file_outlined,
-                                    color: picked != null || existing != null
-                                        ? theme.colorScheme.primary
-                                        : theme.colorScheme.onSurfaceVariant,
-                                  ),
-                                  const SizedBox(width: 10),
-                                  Expanded(
-                                    child: Column(
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.start,
-                                      children: [
-                                        Text(
-                                          type.label,
-                                          style: theme.textTheme.bodyMedium
-                                              ?.copyWith(
-                                                fontWeight: FontWeight.w600,
-                                              ),
-                                        ),
-                                        Text(
-                                          fileName ?? 'Nenhum arquivo anexado',
-                                          style: theme.textTheme.bodySmall
-                                              ?.copyWith(
-                                                color: theme
-                                                    .colorScheme
-                                                    .onSurfaceVariant,
-                                              ),
-                                          overflow: TextOverflow.ellipsis,
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                  const SizedBox(width: 8),
-                                  TextButton(
-                                    onPressed: () => _pick(type),
-                                    child: Text(
+                    if (documentsEnabled) ...[
+                      const SizedBox(height: 14),
+                      SectionCard(
+                        title: 'Documentos',
+                        subtitle:
+                            'Arquivos ficam privados: apenas você e a equipe de '
+                            'revisão podem acessar.',
+                        child: Column(
+                          children: [
+                            if (demoMode) const _DemoPrivacyNotice(),
+                            ...DocumentType.values.map((type) {
+                              final picked = _picked[type];
+                              final matches = existingDocs
+                                  .where((doc) => doc.type == type)
+                                  .toList();
+                              final existing = matches.isEmpty
+                                  ? null
+                                  : matches.first;
+                              final fileName =
+                                  picked?.fileName ?? existing?.fileName;
+                              return Padding(
+                                padding: const EdgeInsets.only(bottom: 10),
+                                child: Row(
+                                  children: [
+                                    Icon(
                                       picked != null || existing != null
-                                          ? 'Trocar'
-                                          : 'Anexar',
+                                          ? Icons.check_circle_outline
+                                          : Icons.upload_file_outlined,
+                                      color: picked != null || existing != null
+                                          ? theme.colorScheme.primary
+                                          : theme.colorScheme.onSurfaceVariant,
                                     ),
-                                  ),
-                                ],
-                              ),
-                            );
-                          }),
-                        ],
+                                    const SizedBox(width: 10),
+                                    Expanded(
+                                      child: Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        children: [
+                                          Text(
+                                            type.label,
+                                            style: theme.textTheme.bodyMedium
+                                                ?.copyWith(
+                                                  fontWeight: FontWeight.w600,
+                                                ),
+                                          ),
+                                          Text(
+                                            fileName ??
+                                                'Nenhum arquivo anexado',
+                                            style: theme.textTheme.bodySmall
+                                                ?.copyWith(
+                                                  color: theme
+                                                      .colorScheme
+                                                      .onSurfaceVariant,
+                                                ),
+                                            overflow: TextOverflow.ellipsis,
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                    const SizedBox(width: 8),
+                                    TextButton(
+                                      onPressed: () => _pick(type),
+                                      child: Text(
+                                        picked != null || existing != null
+                                            ? 'Trocar'
+                                            : 'Anexar',
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              );
+                            }),
+                          ],
+                        ),
                       ),
-                    ),
+                    ],
+                    if (!_editing) ...[
+                      const SizedBox(height: 14),
+                      _ConsentTile(
+                        value: _consent,
+                        onChanged: (value) => setState(() => _consent = value),
+                      ),
+                    ],
                     const SizedBox(height: 20),
                     FilledButton.icon(
-                      onPressed: _submitting ? null : _submit,
+                      onPressed: _submitting || (!_editing && !_consent)
+                          ? null
+                          : _submit,
                       icon: _submitting
                           ? const SizedBox(
                               width: 18,
@@ -740,3 +754,80 @@ class _DemoPrivacyNotice extends StatelessWidget {
     );
   }
 }
+
+/// Aceite do termo de uso e privacidade (LGPD): o cadastro só é enviado com
+/// o aceite, e o momento do aceite fica registrado no cadastro.
+class _ConsentTile extends StatelessWidget {
+  const _ConsentTile({required this.value, required this.onChanged});
+
+  final bool value;
+  final ValueChanged<bool> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    return SectionCard(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          CheckboxListTile(
+            value: value,
+            onChanged: (checked) => onChanged(checked ?? false),
+            contentPadding: EdgeInsets.zero,
+            controlAffinity: ListTileControlAffinity.leading,
+            title: const Text(
+              'Li e aceito o termo de uso e privacidade do UniTransporte.',
+            ),
+          ),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: TextButton.icon(
+              onPressed: () => showPrivacyTerms(context),
+              icon: const Icon(Icons.description_outlined, size: 18),
+              label: const Text('Ler o termo'),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Termo de uso e privacidade (LGPD) apresentado no cadastro e no perfil.
+Future<void> showPrivacyTerms(BuildContext context) => showDialog<void>(
+  context: context,
+  builder: (context) => AlertDialog(
+    title: const Text('Termo de uso e privacidade'),
+    content: const SingleChildScrollView(child: Text(privacyTermsText)),
+    actions: [
+      TextButton(
+        onPressed: () => Navigator.pop(context),
+        child: const Text('Fechar'),
+      ),
+    ],
+  ),
+);
+
+/// Texto do termo. Versão em [LocalBackend.privacyTermsVersion].
+const privacyTermsText = """
+Versão 2026-12 · Piloto do transporte universitário Ipirá – Feira de Santana
+
+1. Para que usamos seus dados
+Para organizar o transporte: confirmar sua ida e volta, montar a lista de embarque do motorista, registrar a presença e avisar mudanças de viagem. Não usamos seus dados para outra finalidade, nem para publicidade.
+
+2. Quais dados guardamos
+Nome, e-mail, telefone, faculdade, suas confirmações e presenças, e a data em que você aceitou este termo. No piloto não pedimos documentos pessoais. A senha fica com o serviço de autenticação e não é vista pela equipe.
+
+3. Quem vê seus dados
+Você vê os seus. A administração do transporte vê o cadastro completo para aprovar o acesso e organizar as viagens. O motorista vê apenas o seu nome na lista das viagens dele. Outros estudantes não veem seus dados.
+
+4. Onde ficam
+No Firebase (Google), em servidores no Brasil (São Paulo), com acesso protegido por regras de segurança.
+
+5. Por quanto tempo
+Durante o piloto e enquanto você usar o transporte. O histórico de presença pode ser mantido pelo tempo exigido pela instituição responsável pelo transporte.
+
+6. Seus direitos (LGPD, art. 18)
+Você pode consultar e corrigir seus dados no Perfil, e pedir a exclusão em Perfil > Meus dados. Dúvidas: procure a administração do transporte.
+
+Base legal: consentimento (LGPD, art. 7º, I) e execução do serviço de transporte que você solicitou (art. 7º, V).
+""";

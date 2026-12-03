@@ -96,6 +96,66 @@ flutter build apk --debug --dart-define=BACKEND=firebase --dart-define=DEMO_MODE
 
 **Regras de segurança** ([`firestore.rules`](firestore.rules), [`storage.rules`](storage.rules)): sem login, só o catálogo público (`public/catalogo`) pode ser lido. Ele traz as faculdades ativas, para o cadastro, e as contas fictícias, sem telefone, para o login da demonstração. Cadastros, viagens, confirmações, chamadas e auditoria exigem conta com e-mail e senha, para ler e para gravar. Ao sair, o app descarta da memória os dados que não são públicos. Os comprovantes no Storage nunca são públicos e têm limite de 2 MB.
 
+## Piloto com alunos reais (Firebase na nuvem)
+
+O projeto **`unitransporte-piloto`** usa o plano gratuito (Spark), com Authentication (e-mail e senha) e Firestore em **São Paulo** (`southamerica-east1`). O piloto não pede documentos pessoais e não usa o Cloud Storage.
+
+### Segurança e LGPD
+
+As regras ([`firestore.rules`](firestore.rules)) restringem a leitura no próprio servidor, por perfil:
+
+| Perfil | O que lê |
+| --- | --- |
+| Sem login | Só o catálogo público (faculdades ativas) |
+| Estudante pendente ou rejeitado | O próprio cadastro |
+| Estudante aprovado | O próprio cadastro, as viagens e rotas da própria faculdade, as próprias confirmações e presenças, os avisos e o nome da equipe. Nunca dados de outro estudante. |
+| Motorista | As próprias viagens, as confirmações, presenças e chamadas delas, e o nome (sem e-mail ou telefone) das pessoas |
+| Administração | Tudo, inclusive a auditoria e os pedidos de exclusão |
+
+- `accounts/{uid}` liga a conta do Auth ao cadastro e é a base de todas as permissões. Ninguém altera o próprio perfil ou status, só reenvia o cadastro para análise.
+- `publicProfiles/{id}` tem só nome, perfil, status e faculdade.
+- A confirmação é conferida pelo servidor: faculdade, viagem programada, **prazo pela hora do servidor** e **lotação**, com o total em `trips/{id}._confirmed` mudando de 1 em 1, no mesmo lote da confirmação.
+- O cadastro exige o aceite do **termo de uso e privacidade**, com data registrada. No Perfil, a pessoa relê o termo e pede a **exclusão dos dados**, que a administração vê no painel e deve atender em até 15 dias.
+- Senhas ficam só no Firebase Auth. O e-mail do primeiro administrador fica só nas regras publicadas; no app vai apenas o hash SHA-256 dele.
+
+### Arquivos do piloto (fora do Git)
+
+- `firebase.piloto.env.json`: configuração do app (projeto, chave web, ids dos apps, `DOCUMENTS=false` e o hash do e-mail do primeiro administrador). A chave de API do Firebase identifica o projeto e não é segredo; a proteção vem das regras.
+- `firestore.piloto.rules` e `firebase.piloto.json`: as regras com o e-mail do primeiro administrador em `bootstrapEmails()`. São gerados a partir de `firestore.rules`.
+
+Publicar as regras (depois de `firebase login`):
+
+```powershell
+firebase deploy --only firestore:rules --config firebase.piloto.json --project unitransporte-piloto
+```
+
+Gerar o app do piloto:
+
+```powershell
+flutter build apk --release --dart-define-from-file=firebase.piloto.env.json
+```
+
+```powershell
+flutter build web --dart-define-from-file=firebase.piloto.env.json -o build/web_piloto
+```
+
+### Primeiro acesso
+
+1. No console, em **Authentication → Usuários → Adicionar usuário**, crie a conta do e-mail autorizado com uma senha só sua.
+2. Entre no app com ela. Como o banco está vazio, o app cria o cadastro de administração e marca o banco como iniciado (`meta/estado`). A partir daí, nenhum outro e-mail consegue fazer isso.
+3. Cadastre faculdades, ônibus, motoristas, rotas e viagens, e use **Repetir** para gerar a agenda.
+4. Os alunos se cadastram pelo app, aceitam o termo e aguardam a aprovação.
+
+### Testes das regras
+
+Com o Firebase Emulator Suite ligado:
+
+```powershell
+cd test/firestore_rules; npm install; npm test
+```
+
+São 22 testes, um por permissão: o que cada perfil lê e grava, prazo, lotação, cadastro só como pendente e o primeiro administrador.
+
 ## Executar no modo local
 
 ```powershell

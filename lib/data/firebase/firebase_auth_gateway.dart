@@ -20,6 +20,12 @@ class FirebaseAuthGateway implements AuthGateway {
   bool get isLocal => false;
 
   @override
+  String? get currentUid => _auth.currentUser?.uid;
+
+  @override
+  String? get currentEmail => _auth.currentUser?.email;
+
+  @override
   String? get restoredEmail {
     final user = _auth.currentUser;
     if (user == null || user.isAnonymous) return null;
@@ -37,22 +43,24 @@ class FirebaseAuthGateway implements AuthGateway {
   }
 
   @override
-  Future<void> createAccount(String email, String password) async {
+  Future<String?> createAccount(String email, String password) async {
     final normalized = email.trim().toLowerCase();
     try {
-      await _creator.createUserWithEmailAndPassword(
+      final credential = await _creator.createUserWithEmailAndPassword(
         email: normalized,
         password: password,
       );
+      return credential.user?.uid;
     } on FirebaseAuthException catch (error) {
       if (error.code != 'email-already-in-use') throw _translate(error);
       // A credencial pode ter sobrado de uma demonstração restaurada: se a
       // senha confere, reaproveita.
       try {
-        await _creator.signInWithEmailAndPassword(
+        final credential = await _creator.signInWithEmailAndPassword(
           email: normalized,
           password: password,
         );
+        return credential.user?.uid;
       } on FirebaseAuthException {
         throw const AppException(
           'Já existe uma conta com este e-mail.',
@@ -119,19 +127,31 @@ class FirebaseAuthGateway implements AuthGateway {
     }
   }
 
-  /// Cria as credenciais das contas fictícias (ignora as que já existem).
-  Future<void> ensureDemoAccounts(Map<String, String> credentials) async {
+  /// Cria as credenciais das contas fictícias (mantém as que já existem) e
+  /// devolve o uid de cada e-mail.
+  Future<Map<String, String>> ensureDemoAccounts(
+    Map<String, String> credentials,
+  ) async {
+    final uids = <String, String>{};
     for (final entry in credentials.entries) {
+      UserCredential credential;
       try {
-        await _creator.createUserWithEmailAndPassword(
+        credential = await _creator.createUserWithEmailAndPassword(
           email: entry.key,
           password: entry.value,
         );
       } on FirebaseAuthException catch (error) {
         if (error.code != 'email-already-in-use') rethrow;
+        credential = await _creator.signInWithEmailAndPassword(
+          email: entry.key,
+          password: entry.value,
+        );
       }
+      final uid = credential.user?.uid;
+      if (uid != null) uids[entry.key] = uid;
     }
     await _creator.signOut();
+    return uids;
   }
 
   Future<T> _guard<T>(Future<T> Function() action) async {

@@ -5,6 +5,7 @@ import 'package:firebase_storage/firebase_storage.dart';
 import 'package:flutter/foundation.dart';
 
 import '../../core/config.dart';
+import '../document_store.dart';
 import 'firebase_auth_gateway.dart';
 import 'firestore_store.dart';
 import 'storage_document_store.dart';
@@ -19,7 +20,7 @@ class FirebaseServices {
 
   final FirebaseAuthGateway auth;
   final FirestoreStore store;
-  final StorageDocumentStore documents;
+  final DocumentStore documents;
 }
 
 /// Opções de um projeto `demo-*`: o Emulator Suite não confere a chave nem o
@@ -42,38 +43,68 @@ String get emulatorHost {
   return 'localhost';
 }
 
+/// Opções do projeto real, vindas de `--dart-define-from-file` (arquivo
+/// fora do Git). A chave de API do Firebase identifica o projeto e não é
+/// segredo; a proteção dos dados vem das regras de segurança.
+FirebaseOptions get _cloudOptions {
+  if (firebaseApiKey.isEmpty || firebaseProjectId.startsWith('demo-')) {
+    throw StateError(
+      'FIREBASE_ENV=cloud exige FIREBASE_PROJECT, FIREBASE_API_KEY e os '
+      'ids dos apps (veja o README).',
+    );
+  }
+  return FirebaseOptions(
+    apiKey: firebaseApiKey,
+    appId: kIsWeb ? firebaseWebAppId : firebaseAndroidAppId,
+    messagingSenderId: firebaseSenderId,
+    projectId: firebaseProjectId,
+    authDomain: firebaseAuthDomain.isEmpty
+        ? '$firebaseProjectId.firebaseapp.com'
+        : firebaseAuthDomain,
+    storageBucket: '$firebaseProjectId.firebasestorage.app',
+  );
+}
+
 Future<FirebaseServices> initFirebase() async {
-  final app = await Firebase.initializeApp(options: _demoOptions);
+  final cloud = firebaseCloud;
+  final options = cloud ? _cloudOptions : _demoOptions;
+  final app = await Firebase.initializeApp(options: options);
   // Segunda instância só para criar contas sem trocar a sessão atual.
   final creatorApp = await Firebase.initializeApp(
     name: 'cadastro',
-    options: _demoOptions,
+    options: options,
   );
-  final host = emulatorHost;
 
-  // No navegador, uma sessão salva é restaurada antes da conexão com o
-  // emulador e passaria a usar o servidor real do Google. Por isso, na web a
-  // sessão fica só em memória (recarregar a página pede login de novo). No
-  // Android a sessão continua salva.
   final auth = FirebaseAuth.instanceFor(app: app);
   final creatorAuth = FirebaseAuth.instanceFor(app: creatorApp);
-  if (kIsWeb) {
-    await auth.setPersistence(Persistence.NONE);
-    await creatorAuth.setPersistence(Persistence.NONE);
-  }
-  await auth.useAuthEmulator(host, 9099);
-  await creatorAuth.useAuthEmulator(host, 9099);
-
   final firestore = FirebaseFirestore.instanceFor(app: app);
-  firestore.useFirestoreEmulator(host, 8080);
+  // Comprovantes só quando o cadastro pede documentos (no piloto, não).
+  final DocumentStore documents;
 
-  final storage = FirebaseStorage.instanceFor(app: app);
-  await storage.useStorageEmulator(host, 9199);
+  if (cloud) {
+    documents = documentsEnabled
+        ? StorageDocumentStore(FirebaseStorage.instanceFor(app: app))
+        : MemoryDocumentStore();
+  } else {
+    final host = emulatorHost;
+    // No navegador, uma sessão salva é restaurada antes da conexão com o
+    // emulador e passaria a usar o servidor real do Google. Por isso, na
+    // web e com o emulador a sessão fica só em memória.
+    if (kIsWeb) {
+      await auth.setPersistence(Persistence.NONE);
+      await creatorAuth.setPersistence(Persistence.NONE);
+    }
+    await auth.useAuthEmulator(host, 9099);
+    await creatorAuth.useAuthEmulator(host, 9099);
+    firestore.useFirestoreEmulator(host, 8080);
+    final storage = FirebaseStorage.instanceFor(app: app);
+    await storage.useStorageEmulator(host, 9199);
+    documents = StorageDocumentStore(storage);
+  }
 
   final gateway = FirebaseAuthGateway(auth, creatorAuth);
-  // Sessões anônimas de versões anteriores não leem mais o banco, e uma
-  // sessão salva de uma conta que não existe mais (banco do emulador
-  // recriado) não pode travar a abertura do app: volta para o login.
+  // Uma sessão salva de uma conta que não existe mais (banco do emulador
+  // recriado, conta excluída) não pode travar a abertura do app.
   final restored = auth.currentUser;
   if (restored != null) {
     try {
@@ -87,6 +118,6 @@ Future<FirebaseServices> initFirebase() async {
   return FirebaseServices(
     auth: gateway,
     store: FirestoreStore(firestore, auth),
-    documents: StorageDocumentStore(storage),
+    documents: documents,
   );
 }

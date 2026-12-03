@@ -8,33 +8,63 @@ import 'package:firebase_auth/firebase_auth.dart';
 import '../models.dart';
 import '../store.dart';
 
-/// Persistência no Cloud Firestore, com sincronização em tempo real.
+/// O que a conta logada pode ler, segundo `accounts/{uid}`. As mesmas regras
+/// estão em firestore.rules: o app só pede ao servidor o que ele entrega.
+class AccessScope {
+  const AccessScope({
+    required this.uid,
+    required this.userId,
+    required this.role,
+    required this.status,
+    this.collegeId,
+    this.driverId,
+  });
+
+  factory AccessScope.fromAccount(String uid, Map<String, Object?> data) =>
+      AccessScope(
+        uid: uid,
+        userId: data['userId']! as String,
+        role: data['role']! as String,
+        status: data['status']! as String,
+        collegeId: data['collegeId'] as String?,
+        driverId: data['driverId'] as String?,
+      );
+
+  final String uid;
+  final String userId;
+  final String role;
+  final String status;
+  final String? collegeId;
+  final String? driverId;
+
+  bool get approved => status == 'approved';
+  bool get isAdmin => role == 'admin' && approved;
+  bool get isDriver => role == 'driver' && approved && driverId != null;
+  bool get isApprovedStudent =>
+      role == 'student' && approved && collegeId != null;
+}
+
+/// Persistência no Cloud Firestore, com sincronização em tempo real e
+/// leitura restrita por perfil.
 ///
-/// Cada entidade do [AppData] vira um documento na coleção de mesmo nome
-/// (`trips/{id}`, `confirmations/{id}`, `users/{id}`...). Assim o banco pode
-/// ser consultado no Emulator UI ou no console, entidade por entidade.
-///
-/// - [save] grava só o que mudou desde a última leitura ou gravação, em lotes.
-/// - [remoteChanges] escuta todas as coleções e emite o estado completo
-///   quando outro aparelho grava algo. As telas são reconstruídas na hora.
-/// - Senhas não vão para o Firestore: quem valida o login é o Firebase Auth.
-/// - Sem login, só o catálogo público (`public/catalogo`: faculdades ativas e
-///   contas fictícias de demonstração) pode ser lido. O restante exige conta,
-///   e os listeners só são ligados depois do login.
+/// - Cada entidade é um documento na coleção de mesmo nome
+///   (`trips/{id}`, `confirmations/{id}`...).
+/// - `accounts/{uid}` liga a conta do Firebase Auth ao cadastro (perfil,
+///   status, faculdade, motorista). As regras usam esse índice.
+/// - `publicProfiles/{id}` guarda só nome, perfil, status e faculdade: o
+///   motorista vê o nome dos passageiros e o estudante vê o nome de quem
+///   publica avisos, sem acesso a e-mail ou telefone de ninguém.
+/// - Confirmações, presenças e chamadas levam `_collegeId` e `_driverId`,
+///   para o servidor filtrar o que cada perfil lê.
+/// - `trips/{id}._confirmed` é o total de confirmados, mantido junto com
+///   cada confirmação e conferido pelas regras (lotação e prazo).
+/// - Sem login, só o catálogo público (`public/catalogo`) pode ser lido.
+/// - Senhas nunca vão para o Firestore: quem valida é o Firebase Auth.
 class FirestoreStore extends LocalStore {
   FirestoreStore(this._db, this._auth) : clientId = _randomId();
 
   final FirebaseFirestore _db;
   final FirebaseAuth _auth;
-
-  /// Verdadeiro depois de carregar o banco completo. Sem isso, gravar
-  /// sobrescreveria o banco com o estado parcial do catálogo público.
-  bool _fullLoaded = false;
-
-  DocumentReference<Map<String, Object?>> get _public =>
-      _db.collection('public').doc('catalogo');
-
-  String? _knownPublic;
 
   /// Identifica as gravações deste aparelho, para não reaplicá-las.
   final String clientId;
@@ -57,9 +87,26 @@ class FirestoreStore extends LocalStore {
   static const _writerField = '_writer';
   static const _orderField = '_order';
   static const _updatedField = '_updatedAt';
+  static const _counterField = '_confirmed';
+
+  AccessScope? _scope;
+
+  /// Perfil carregado no momento (nulo sem login ou sem cadastro).
+  AccessScope? get scope => _scope;
+
+  /// Primeiro administrador gravando o banco vazio (veja
+  /// [assumeAdministrator]).
+  bool _bootstrapping = false;
+
+  bool get _writesAsAdmin => _bootstrapping || (_scope?.isAdmin ?? false);
 
   DocumentReference<Map<String, Object?>> get _meta =>
       _db.collection('meta').doc('estado');
+
+  DocumentReference<Map<String, Object?>> get _public =>
+      _db.collection('public').doc('catalogo');
+
+  String? _knownPublic;
 
   /// Último conteúdo conhecido de cada documento (forma canônica), para
   /// gravar só as diferenças.
@@ -67,53 +114,176 @@ class FirestoreStore extends LocalStore {
     for (final name in collections) name: {},
   };
 
-  /// Espelho local de cada coleção recebida pelos listeners.
+  /// Espelho local do que o servidor entregou, por coleção.
   final Map<String, Map<String, Map<String, Object?>>> _mirror = {
     for (final name in collections) name: {},
   };
 
+  /// Perfis mínimos de outras pessoas (só leitura, nunca regravados).
+  final Map<String, Map<String, Object?>> _profiles = {};
+
+  /// Total de confirmados conhecido por viagem (`trips/{id}._confirmed`).
+  final Map<String, int> _knownCounters = {};
+
   StreamController<String>? _remote;
+  final List<StreamSubscription<Object?>> _listeners = [];
+  Timer? _emitTimer;
+
+  /// Uma gravação mexe em várias coleções (confirmação e total da viagem,
+  /// por exemplo) e cada coleção avisa separadamente. Junta os avisos que
+  /// chegam em sequência e remonta o estado uma vez, já completo.
+  void _scheduleEmit() {
+    _emitTimer?.cancel();
+    _emitTimer = Timer(const Duration(milliseconds: 60), () {
+      final controller = _remote;
+      if (controller != null && _scope != null) {
+        controller.add(_assemble(null));
+      }
+    });
+  }
 
   @override
   Future<String?> load() async {
     final user = _auth.currentUser;
     if (user == null || user.isAnonymous) return _loadPublic();
-    final meta = await _meta.get();
-    if (!meta.exists) return null;
-    final results = await Future.wait(
-      collections.map((name) => _db.collection(name).get()),
-    );
-    for (var i = 0; i < collections.length; i++) {
-      final name = collections[i];
-      _mirror[name]!.clear();
-      _known[name]!.clear();
-      for (final doc in results[i].docs) {
-        _mirror[name]![doc.id] = doc.data();
-        _known[name]![doc.id] = _canonical(_strip(doc.data()));
+    final account = await _db.collection('accounts').doc(user.uid).get();
+    final accountData = account.data();
+    if (accountData == null) {
+      // Conta do Auth ainda sem cadastro (cadastro em andamento ou primeiro
+      // administrador): só o catálogo público.
+      return _loadPublic(keepSession: true);
+    }
+    final scope = AccessScope.fromAccount(user.uid, accountData);
+    _detachListeners();
+    _scope = scope;
+    _clearState();
+
+    final plan = _planFor(scope);
+    final results = await Future.wait([
+      for (final query in plan.values) query.get(),
+    ]);
+    var index = 0;
+    for (final name in plan.keys) {
+      _apply(name, results[index++].docs);
+    }
+    if (!scope.isAdmin) {
+      final own = await _db.collection('users').doc(scope.userId).get();
+      final ownData = own.data();
+      if (ownData != null) {
+        _mirror['users']![own.id] = ownData;
+        _known['users']![own.id] = _canonical(_strip(ownData));
+      }
+      final profiles = await _profilesQuery(scope).get();
+      for (final doc in profiles.docs) {
+        if (doc.id != scope.userId) _profiles[doc.id] = doc.data();
       }
     }
-    _fullLoaded = true;
-    return _assemble(meta.data()?['version'] as int?);
+    final meta = scope.isAdmin ? (await _meta.get()).data() : null;
+    _attachListeners();
+    return _assemble(meta?['version'] as int?);
   }
 
-  /// Estado mínimo antes do login: faculdades (para o cadastro) e contas
-  /// fictícias (para o login da demonstração).
-  Future<String?> _loadPublic() async {
-    _fullLoaded = false;
+  /// O que cada perfil lê, coleção por coleção. Coleções fora do plano não
+  /// são pedidas ao servidor.
+  Map<String, Query<Map<String, Object?>>> _planFor(AccessScope scope) {
+    CollectionReference<Map<String, Object?>> c(String name) =>
+        _db.collection(name);
+    if (scope.isAdmin) {
+      return {for (final name in collections) name: c(name)};
+    }
+    final plan = <String, Query<Map<String, Object?>>>{
+      'colleges': c('colleges'),
+      'notices': c('notices'),
+      'documents': c('documents').where('ownerId', isEqualTo: scope.userId),
+    };
+    if (scope.isDriver) {
+      final driverId = scope.driverId!;
+      plan.addAll({
+        'buses': c('buses'),
+        'drivers': c('drivers'),
+        'routes': c('routes'),
+        'trips': c('trips').where('driverId', isEqualTo: driverId),
+        'confirmations': c('confirmations')
+            .where('_driverId', isEqualTo: driverId),
+        'attendances': c('attendances').where('_driverId', isEqualTo: driverId),
+        'rollCalls': c('rollCalls').where('_driverId', isEqualTo: driverId),
+      });
+    } else if (scope.isApprovedStudent) {
+      final collegeId = scope.collegeId!;
+      plan.addAll({
+        'buses': c('buses'),
+        'drivers': c('drivers'),
+        'routes': c('routes'),
+        'trips': c('trips').where('collegeId', isEqualTo: collegeId),
+        'confirmations': c('confirmations')
+            .where('studentId', isEqualTo: scope.userId),
+        'attendances': c('attendances')
+            .where('studentId', isEqualTo: scope.userId),
+        'rollCalls': c('rollCalls').where('_collegeId', isEqualTo: collegeId),
+      });
+    }
+    return plan;
+  }
+
+  /// Motorista: nome de todos (passageiros). Estudante: só equipe
+  /// (administração e motoristas), nunca outros estudantes.
+  Query<Map<String, Object?>> _profilesQuery(AccessScope scope) {
+    final profiles = _db.collection('publicProfiles');
+    if (scope.isDriver) return profiles;
+    return profiles.where('role', whereIn: ['admin', 'driver']);
+  }
+
+  void _apply(
+    String name,
+    List<QueryDocumentSnapshot<Map<String, Object?>>> docs,
+  ) {
+    for (final doc in docs) {
+      final data = doc.data();
+      _mirror[name]![doc.id] = data;
+      _known[name]![doc.id] = _canonical(_strip(data));
+      if (name == 'trips') {
+        _knownCounters[doc.id] = (data[_counterField] as num?)?.toInt() ?? 0;
+      }
+    }
+  }
+
+  void _clearState() {
     for (final name in collections) {
       _known[name]!.clear();
       _mirror[name]!.clear();
     }
-    final snapshot = await _public.get();
-    final catalog = snapshot.data();
-    if (catalog == null) return null;
-    return jsonEncode({
-      'version': AppData.schemaVersion,
-      'colleges': catalog['colleges'] ?? const [],
-      'users': catalog['demoUsers'] ?? const [],
-    });
+    _profiles.clear();
+    _knownCounters.clear();
   }
 
+  /// Estado mínimo antes do login: faculdades (para o cadastro) e contas
+  /// fictícias (para o login da demonstração).
+  Future<String?> _loadPublic({bool keepSession = false}) async {
+    _detachListeners();
+    _scope = null;
+    _clearState();
+    final snapshot = await _public.get();
+    final catalog = snapshot.data();
+    if (catalog == null) {
+      return keepSession ? _assemble(null) : null;
+    }
+    final colleges = (catalog['colleges'] as List<Object?>? ?? const [])
+        .cast<Map<String, Object?>>();
+    for (final college in colleges) {
+      final id = college['id']! as String;
+      _mirror['colleges']![id] = college;
+      _known['colleges']![id] = _canonical(college);
+    }
+    for (final user
+        in (catalog['demoUsers'] as List<Object?>? ?? const [])
+            .cast<Map<String, Object?>>()) {
+      _profiles[user['id']! as String] = user;
+    }
+    return _assemble(AppData.schemaVersion);
+  }
+
+  /// Catálogo público: faculdades ativas e, na demonstração, as contas
+  /// fictícias (sem telefone). Gravado só pela administração.
   static Map<String, Object?> _catalogFrom(Map<String, Object?> json) {
     final colleges = (json['colleges'] as List<Object?>? ?? const [])
         .cast<Map<String, Object?>>()
@@ -125,30 +295,61 @@ class FirestoreStore extends LocalStore {
           (user) =>
               (user['email'] as String? ?? '').endsWith('@unitransporte.demo'),
         )
-        .map(
-          (user) => {
-            ..._sanitize('users', user),
-            'phone': '',
-            'rejectionReason': null,
-          },
-        )
+        .map((user) => {..._profileStub(user), 'email': user['email']})
         .toList();
     return {'colleges': colleges, 'demoUsers': demoUsers};
   }
 
+  /// Perfil mínimo de uma pessoa: o suficiente para mostrar o nome e
+  /// validar a operação, sem e-mail nem telefone.
+  static Map<String, Object?> _profileStub(Map<String, Object?> user) => {
+    'id': user['id'],
+    'name': user['name'],
+    'role': user['role'],
+    'status': user['status'],
+    'collegeId': user['collegeId'],
+    'driverId': user['driverId'],
+    'createdAtUtc': user['createdAtUtc'],
+    'updatedAtUtc': user['updatedAtUtc'],
+  };
+
+  /// Índice usado pelas regras para saber quem é a conta logada.
+  static Map<String, Object?> _accountIndex(Map<String, Object?> user) => {
+    'userId': user['id'],
+    'role': user['role'],
+    'status': user['status'],
+    'collegeId': user['collegeId'],
+    'driverId': user['driverId'],
+  };
+
+  /// O primeiro administrador grava o banco ainda vazio (as regras só
+  /// permitem isso ao e-mail configurado e enquanto `meta/estado` não
+  /// existe).
+  @override
+  void assumeAdministrator() => _bootstrapping = true;
+
   @override
   Future<void> save(String value) async {
-    if (!_fullLoaded) {
+    final user = _auth.currentUser;
+    if (user == null || user.isAnonymous) {
       throw StateError('Entre com uma conta antes de gravar.');
     }
     final json = jsonDecode(value) as Map<String, Object?>;
+    final asAdmin = _writesAsAdmin;
+    final trips = {
+      for (final trip
+          in (json['trips'] as List<Object?>? ?? const [])
+              .cast<Map<String, Object?>>())
+        trip['id']! as String: trip,
+    };
+
+    // Índices e meta primeiro: no primeiro lote do primeiro administrador,
+    // as regras ainda consultam o estado anterior a ele.
+    final first = <void Function(WriteBatch)>[];
     final writes = <void Function(WriteBatch)>[];
-    final catalog = _catalogFrom(json);
-    final catalogCanonical = _canonical(catalog);
-    if (catalogCanonical != _knownPublic) {
-      _knownPublic = catalogCanonical;
-      writes.add((batch) => batch.set(_public, catalog));
-    }
+    final counterDeltas = <String, int>{};
+    final lastConfirmation = <String, String>{};
+
     for (final name in collections) {
       final items = (json[name] as List<Object?>? ?? const [])
           .cast<Map<String, Object?>>();
@@ -157,51 +358,164 @@ class FirestoreStore extends LocalStore {
       for (var index = 0; index < items.length; index++) {
         final item = _sanitize(name, items[index]);
         final id = item['id']! as String;
+        // Perfis de outras pessoas vieram de `publicProfiles`: não são
+        // cadastros completos e nunca são regravados.
+        if (name == 'users' && !asAdmin && _profiles.containsKey(id)) {
+          continue;
+        }
         present.add(id);
         final canonical = _canonical(item);
         if (known[id] == canonical) continue;
+        final previous = known[id] == null
+            ? null
+            : jsonDecode(known[id]!) as Map<String, Object?>;
         known[id] = canonical;
-        final ref = _db.collection(name).doc(id);
-        final payload = {
+        final payload = <String, Object?>{
           ...item,
+          ..._scopeFields(name, item, trips),
           _orderField: index,
           _writerField: clientId,
           _updatedField: FieldValue.serverTimestamp(),
         };
-        writes.add((batch) => batch.set(ref, payload));
+        if (name == 'trips') payload.remove('serverConfirmed');
+        final ref = _db.collection(name).doc(id);
+        writes.add((batch) => batch.set(ref, payload, SetOptions(merge: true)));
+
+        if (name == 'users') {
+          final profileRef = _db.collection('publicProfiles').doc(id);
+          final profile = _profileStub(item);
+          writes.add((batch) => batch.set(profileRef, profile));
+          final authUid = item['authUid'] as String?;
+          if (authUid != null) {
+            final accountRef = _db.collection('accounts').doc(authUid);
+            final account = _accountIndex(item);
+            first.add((batch) => batch.set(accountRef, account));
+          }
+        }
+        if (name == 'confirmations' && !asAdmin) {
+          final delta = _confirmedDelta(previous, item);
+          if (delta != 0) {
+            final tripId = item['tripId']! as String;
+            counterDeltas[tripId] = (counterDeltas[tripId] ?? 0) + delta;
+            lastConfirmation[tripId] = id;
+          }
+        }
       }
       for (final id in known.keys.toList()) {
         if (present.contains(id)) continue;
-        known.remove(id);
+        if (name == 'users' && _profiles.containsKey(id)) continue;
+        final previous = jsonDecode(known.remove(id)!) as Map<String, Object?>;
         final ref = _db.collection(name).doc(id);
         writes.add((batch) => batch.delete(ref));
+        if (name == 'confirmations' &&
+            !asAdmin &&
+            previous['status'] == 'confirmed') {
+          final tripId = previous['tripId']! as String;
+          counterDeltas[tripId] = (counterDeltas[tripId] ?? 0) - 1;
+          lastConfirmation[tripId] = id;
+        }
       }
     }
-    if (writes.isEmpty) return;
-    writes.add(
-      (batch) => batch.set(_meta, {
-        'version': json['version'] ?? AppData.schemaVersion,
-        _writerField: clientId,
-        _updatedField: FieldValue.serverTimestamp(),
-      }),
-    );
-    // Limite do Firestore: 500 operações por lote.
-    for (var start = 0; start < writes.length; start += 450) {
+
+    if (asAdmin) {
+      // A administração vê todas as confirmações: grava o total exato.
+      final counts = <String, int>{};
+      for (final item
+          in (json['confirmations'] as List<Object?>? ?? const [])
+              .cast<Map<String, Object?>>()) {
+        if (item['status'] == 'confirmed') {
+          final tripId = item['tripId']! as String;
+          counts[tripId] = (counts[tripId] ?? 0) + 1;
+        }
+      }
+      for (final tripId in trips.keys) {
+        final count = counts[tripId] ?? 0;
+        if (_knownCounters[tripId] == count) continue;
+        _knownCounters[tripId] = count;
+        final ref = _db.collection('trips').doc(tripId);
+        writes.add(
+          (batch) =>
+              batch.set(ref, {_counterField: count}, SetOptions(merge: true)),
+        );
+      }
+    } else {
+      // Estudante e motorista ajustam o total junto com a confirmação; as
+      // regras conferem a variação, a lotação e o prazo.
+      for (final entry in counterDeltas.entries) {
+        if (entry.value == 0) continue;
+        final ref = _db.collection('trips').doc(entry.key);
+        final confirmationId = lastConfirmation[entry.key]!;
+        writes.add(
+          (batch) => batch.update(ref, {
+            _counterField: FieldValue.increment(entry.value),
+            '_lastConfirmation': confirmationId,
+          }),
+        );
+      }
+    }
+
+    if (asAdmin) {
+      final catalog = _catalogFrom(json);
+      final catalogCanonical = _canonical(catalog);
+      if (catalogCanonical != _knownPublic) {
+        _knownPublic = catalogCanonical;
+        writes.add((batch) => batch.set(_public, catalog));
+      }
+    }
+    if (first.isEmpty && writes.isEmpty) return;
+    if (asAdmin) {
+      first.add(
+        (batch) => batch.set(_meta, {
+          'version': json['version'] ?? AppData.schemaVersion,
+          _writerField: clientId,
+          _updatedField: FieldValue.serverTimestamp(),
+        }),
+      );
+    }
+    final all = [...first, ...writes];
+    // Limite do Firestore: 500 operações por lote. Uma confirmação e o
+    // ajuste do total sempre caem no mesmo lote (são poucas por gravação).
+    for (var start = 0; start < all.length; start += 450) {
       final batch = _db.batch();
-      for (final write in writes.skip(start).take(450)) {
+      for (final write in all.skip(start).take(450)) {
         write(batch);
       }
       await batch.commit();
     }
+    _bootstrapping = false;
   }
 
-  /// Antes de gravar um seed novo (primeiro uso ou restauração): o banco
-  /// completo passa a ser o que for gravado em seguida.
-  void markFullyLoaded() => _fullLoaded = true;
+  /// Variação do total de confirmados causada por esta gravação.
+  static int _confirmedDelta(
+    Map<String, Object?>? previous,
+    Map<String, Object?> next,
+  ) {
+    final before = previous?['status'] == 'confirmed';
+    final after = next['status'] == 'confirmed';
+    if (before == after) return 0;
+    return after ? 1 : -1;
+  }
+
+  /// Campos que dizem ao servidor a quem o registro pertence (faculdade e
+  /// motorista da viagem), usados nas regras e nas consultas por perfil.
+  static Map<String, Object?> _scopeFields(
+    String collection,
+    Map<String, Object?> item,
+    Map<String, Map<String, Object?>> trips,
+  ) {
+    if (collection != 'confirmations' &&
+        collection != 'attendances' &&
+        collection != 'rollCalls') {
+      return const {};
+    }
+    final trip = trips[item['tripId']];
+    if (trip == null) return const {};
+    return {'_collegeId': trip['collegeId'], '_driverId': trip['driverId']};
+  }
 
   @override
   Future<void> clear() async {
-    for (final name in collections) {
+    for (final name in [...collections, 'publicProfiles', 'accounts']) {
       final snapshot = await _db.collection(name).get();
       for (var start = 0; start < snapshot.docs.length; start += 450) {
         final batch = _db.batch();
@@ -210,9 +524,8 @@ class FirestoreStore extends LocalStore {
         }
         await batch.commit();
       }
-      _known[name]!.clear();
-      _mirror[name]!.clear();
     }
+    _clearState();
     await _meta.delete();
     await _public.delete();
     _knownPublic = null;
@@ -224,61 +537,80 @@ class FirestoreStore extends LocalStore {
     if (existing != null) return existing.stream;
     final controller = StreamController<String>.broadcast();
     _remote = controller;
-    final subscriptions = <StreamSubscription<Object?>>[];
-    StreamSubscription<User?>? authSubscription;
-
-    Future<void> detach() async {
-      for (final subscription in subscriptions) {
-        await subscription.cancel();
-      }
-      subscriptions.clear();
-    }
-
-    void attach() {
-      for (final name in collections) {
-        subscriptions.add(
-          _db.collection(name).snapshots().listen((snapshot) {
-            var fromOtherDevice = false;
-            for (final change in snapshot.docChanges) {
-              final doc = change.doc;
-              if (change.type == DocumentChangeType.removed) {
-                _mirror[name]!.remove(doc.id);
-                _known[name]!.remove(doc.id);
-                if (!doc.metadata.hasPendingWrites) fromOtherDevice = true;
-                continue;
-              }
-              final docData = doc.data();
-              if (docData == null) continue;
-              _mirror[name]![doc.id] = docData;
-              if (docData[_writerField] != clientId &&
-                  !doc.metadata.hasPendingWrites) {
-                _known[name]![doc.id] = _canonical(_strip(docData));
-                fromOtherDevice = true;
-              }
-            }
-            if (fromOtherDevice && _fullLoaded) {
-              controller.add(_assemble(null));
-            }
-          }, onError: controller.addError),
-        );
-      }
-    }
-
-    controller.onListen = () {
-      authSubscription = _auth.authStateChanges().listen((user) async {
-        await detach();
-        if (user != null && !user.isAnonymous) attach();
-      });
-    };
-    controller.onCancel = () async {
-      await authSubscription?.cancel();
-      await detach();
+    controller.onListen = _attachListeners;
+    controller.onCancel = () {
+      _detachListeners();
       _remote = null;
     };
     return controller.stream;
   }
 
-  /// Monta o JSON do [AppData] a partir do espelho das coleções.
+  void _attachListeners() {
+    final controller = _remote;
+    final scope = _scope;
+    if (controller == null || !controller.hasListener || scope == null) return;
+    _detachListeners();
+    for (final entry in _planFor(scope).entries) {
+      final name = entry.key;
+      _listeners.add(
+        entry.value.snapshots().listen((snapshot) {
+          var changed = false;
+          for (final change in snapshot.docChanges) {
+            final doc = change.doc;
+            if (change.type == DocumentChangeType.removed) {
+              if (_mirror[name]!.remove(doc.id) != null) changed = true;
+              if (!doc.metadata.hasPendingWrites) _known[name]!.remove(doc.id);
+              continue;
+            }
+            final data = doc.data();
+            if (data == null) continue;
+            final before = _mirror[name]![doc.id];
+            if (before == null || _signature(before) != _signature(data)) {
+              changed = true;
+            }
+            if (name == 'trips') {
+              _knownCounters[doc.id] =
+                  (data[_counterField] as num?)?.toInt() ?? 0;
+            }
+            _mirror[name]![doc.id] = data;
+            if (data[_writerField] != clientId &&
+                !doc.metadata.hasPendingWrites) {
+              _known[name]![doc.id] = _canonical(_strip(data));
+            }
+          }
+          if (changed) _scheduleEmit();
+        }, onError: controller.addError),
+      );
+    }
+    if (!scope.isAdmin) {
+      final ownRef = _db.collection('users').doc(scope.userId);
+      _listeners.add(
+        ownRef.snapshots().listen((doc) {
+          final data = doc.data();
+          if (data == null) return;
+          final before = _mirror['users']![doc.id];
+          _mirror['users']![doc.id] = data;
+          if (data[_writerField] != clientId &&
+              !doc.metadata.hasPendingWrites) {
+            _known['users']![doc.id] = _canonical(_strip(data));
+          }
+          if (before == null || _signature(before) != _signature(data)) {
+            _scheduleEmit();
+          }
+        }, onError: controller.addError),
+      );
+    }
+  }
+
+  void _detachListeners() {
+    _emitTimer?.cancel();
+    for (final listener in _listeners) {
+      unawaited(listener.cancel());
+    }
+    _listeners.clear();
+  }
+
+  /// Monta o JSON do [AppData] a partir do que o servidor entregou.
   String _assemble(int? version) {
     final json = <String, Object?>{'version': version ?? AppData.schemaVersion};
     for (final name in collections) {
@@ -290,10 +622,39 @@ class FirestoreStore extends LocalStore {
           if (byOrder != 0) return byOrder;
           return (a['id'] as String).compareTo(b['id'] as String);
         });
-      json[name] = docs.map(_strip).toList();
+      json[name] = docs.map((doc) {
+        final clean = _strip(doc);
+        if (name == 'trips') {
+          clean['serverConfirmed'] = (doc[_counterField] as num?)?.toInt() ?? 0;
+        }
+        return clean;
+      }).toList();
+    }
+    final users = (json['users']! as List<Object?>)
+        .cast<Map<String, Object?>>();
+    final present = {for (final user in users) user['id']};
+    for (final profile in _profiles.values) {
+      if (present.contains(profile['id'])) continue;
+      users.add(_userFromProfile(profile));
     }
     return jsonEncode(json);
   }
+
+  /// Cadastro mínimo de outra pessoa, montado a partir do perfil público.
+  static Map<String, Object?> _userFromProfile(Map<String, Object?> profile) =>
+      {
+        ...profile,
+        'email': profile['email'] ?? '',
+        'phone': '',
+        'passwordSalt': '',
+        'passwordHash': '',
+      };
+
+  /// Conteúdo que importa para a tela: os campos do modelo e o total de
+  /// confirmados (os demais campos de controle, como datas do servidor, não
+  /// entram).
+  static String _signature(Map<String, Object?> doc) =>
+      '${_canonical(_strip(doc))}#${doc[_counterField]}';
 
   /// Remove os campos de controle da sincronização.
   static Map<String, Object?> _strip(Map<String, Object?> doc) => {
@@ -316,7 +677,12 @@ class FirestoreStore extends LocalStore {
 
   static Object? _sorted(Object? value) {
     if (value is Map) {
-      final keys = value.keys.map((key) => key.toString()).toList()..sort();
+      final keys =
+          value.keys
+              .map((key) => key.toString())
+              .where((key) => key != 'serverConfirmed')
+              .toList()
+            ..sort();
       return {for (final key in keys) key: _sorted(value[key])};
     }
     if (value is List) return value.map(_sorted).toList();

@@ -2,28 +2,381 @@ rules_version = '2';
 
 // Regras do Cloud Firestore do UniTransporte.
 //
-// - Sem login, só o catálogo público pode ser lido: faculdades ativas (para o
-//   cadastro) e as contas fictícias da demonstração (para o login).
-// - O restante do banco (cadastros, viagens, confirmações, chamadas,
-//   auditoria) exige conta com e-mail e senha no Firebase Auth, para ler e
-//   para gravar.
-// - As regras de negócio (perfil, status, faculdade, prazo, chamada) são
-//   validadas pelo backend do app antes de cada gravação. O próximo passo é
-//   levá-las para Cloud Functions e restringir a leitura por perfil, como
-//   descrito em docs/CONTRATO.md.
+// Princípios (LGPD: finalidade, necessidade e segurança):
+// - Sem login, só o catálogo público (faculdades ativas) pode ser lido.
+// - Cada conta do Firebase Auth tem um índice em accounts/{uid} com perfil,
+//   status, faculdade e motorista. Todas as permissões partem dele.
+// - Estudante: lê só o próprio cadastro, as viagens da própria faculdade e as
+//   próprias confirmações e presenças. Nunca lê dados de outros estudantes.
+// - Motorista: lê as próprias viagens e, dos passageiros, só o nome
+//   (publicProfiles). Não vê e-mail, telefone nem documentos.
+// - Administração: lê e grava tudo, e é a única que lê a auditoria.
+// - Confirmação: o servidor confere faculdade, situação da viagem, prazo
+//   (hora do servidor) e lotação, mantendo o total em trips/{id}._confirmed.
+// - O primeiro administrador inicia o banco vazio. Só os e-mails listados em
+//   bootstrapEmails() podem fazer isso, e só enquanto meta/estado não existe.
 service cloud.firestore {
   match /databases/{database}/documents {
-    function hasAccount() {
+
+    // ---------------------------------------------------------------- quem é
+
+    function signedIn() {
       return request.auth != null
         && request.auth.token.firebase.sign_in_provider != 'anonymous';
     }
 
-    match /public/catalogo {
-      allow read: if true;
+    function hasAccount() {
+      return signedIn() && exists(/databases/$(database)/documents/accounts/$(request.auth.uid));
     }
 
+    function me() {
+      return get(/databases/$(database)/documents/accounts/$(request.auth.uid)).data;
+    }
+
+    function isAdmin() {
+      return hasAccount() && me().role == 'admin' && me().status == 'approved';
+    }
+
+    function isDriver() {
+      return hasAccount() && me().role == 'driver' && me().status == 'approved'
+        && me().driverId != null;
+    }
+
+    function isApprovedStudent() {
+      return hasAccount() && me().role == 'student'
+        && me().status == 'approved' && me().collegeId != null;
+    }
+
+    function isOwnUser(userId) {
+      return hasAccount() && me().userId == userId;
+    }
+
+    // E-mails autorizados a iniciar o banco vazio. No projeto real, a lista
+    // tem só o e-mail do primeiro administrador (arquivo gerado fora do Git).
+    function bootstrapEmails() {
+      return ['admin@unitransporte.demo'];
+    }
+
+    function bootstrapping() {
+      return signedIn()
+        && request.auth.token.email in bootstrapEmails()
+        && !exists(/databases/$(database)/documents/meta/estado);
+    }
+
+    function staff() {
+      return isAdmin() || bootstrapping();
+    }
+
+    function unchanged(keys) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(keys);
+    }
+
+    function tripOf(tripId) {
+      return get(/databases/$(database)/documents/trips/$(tripId)).data;
+    }
+
+    function tripAfter(tripId) {
+      return getAfter(/databases/$(database)/documents/trips/$(tripId)).data;
+    }
+
+    // ------------------------------------------------------ catálogo público
+
+    match /public/catalogo {
+      allow read: if true;
+      allow write: if staff();
+    }
+
+    match /meta/{docId} {
+      allow read: if hasAccount();
+      allow write: if staff();
+    }
+
+    // ------------------------------------------------------ contas e pessoas
+
+    // Índice usado por todas as regras. O titular cria o próprio índice só
+    // como estudante pendente; perfil, status e vínculos só a administração
+    // altera (o titular pode reenviar o cadastro para análise).
+    match /accounts/{uid} {
+      allow read: if signedIn() && (request.auth.uid == uid || isAdmin());
+      allow create: if staff() || (
+        signedIn() && request.auth.uid == uid
+        && request.resource.data.keys().hasOnly(
+             ['userId', 'role', 'status', 'collegeId', 'driverId'])
+        && request.resource.data.role == 'student'
+        && request.resource.data.status == 'pending'
+        && request.resource.data.driverId == null
+        && getAfter(/databases/$(database)/documents/users/$(request.resource.data.userId)).data.authUid == uid
+      );
+      allow update: if staff() || (
+        signedIn() && request.auth.uid == uid
+        && unchanged(['userId', 'role', 'driverId'])
+        && ownStatusChange()
+      );
+      allow delete: if isAdmin();
+    }
+
+    // Status: igual, ou reenvio (pendente/rejeitado -> pendente). A
+    // faculdade só muda num reenvio.
+    function ownStatusChange() {
+      return (request.resource.data.status == resource.data.status
+               && (resource.data.status != 'approved'
+                   || request.resource.data.collegeId == resource.data.collegeId))
+        || (resource.data.status in ['pending', 'rejected']
+            && request.resource.data.status == 'pending');
+    }
+
+    // Cadastro completo (e-mail, telefone, consentimento): só o titular e a
+    // administração.
+    match /users/{userId} {
+      allow read: if isAdmin() || isOwnUser(userId);
+      allow create: if staff() || (
+        signedIn()
+        && request.resource.data.id == userId
+        && request.resource.data.authUid == request.auth.uid
+        && request.resource.data.email == request.auth.token.email
+        && request.resource.data.role == 'student'
+        && request.resource.data.status == 'pending'
+        && request.resource.data.reviewedBy == null
+        && request.resource.data.privacyConsentAtUtc is string
+        && getAfter(/databases/$(database)/documents/accounts/$(request.auth.uid)).data.userId == userId
+      );
+      allow update: if staff() || (
+        isOwnUser(userId)
+        && unchanged(['id', 'authUid', 'email', 'role', 'driverId',
+                      'privacyConsentAtUtc', 'createdAtUtc'])
+        && ownStatusChange()
+        // A revisão só pode ser limpa ao reenviar o cadastro para análise.
+        && (unchanged(['reviewedBy', 'reviewedAtUtc'])
+            || (request.resource.data.status == 'pending'
+                && request.resource.data.reviewedBy == null
+                && request.resource.data.reviewedAtUtc == null))
+      );
+      allow delete: if isAdmin();
+    }
+
+    // Perfil mínimo (nome, perfil, status, faculdade). Motorista lê todos
+    // (nomes dos passageiros); estudante lê só a equipe e o próprio.
+    match /publicProfiles/{userId} {
+      allow read: if isAdmin() || isDriver() || (
+        hasAccount()
+        && (resource.data.role in ['admin', 'driver'] || me().userId == userId)
+      );
+      allow write: if staff() || (
+        signedIn()
+        && getAfter(/databases/$(database)/documents/users/$(userId)).data.authUid == request.auth.uid
+        && request.resource.data.role == getAfter(/databases/$(database)/documents/users/$(userId)).data.role
+        && request.resource.data.status == getAfter(/databases/$(database)/documents/users/$(userId)).data.status
+        && request.resource.data.collegeId == getAfter(/databases/$(database)/documents/users/$(userId)).data.collegeId
+      );
+    }
+
+    // --------------------------------------------- cadastros da operação
+
+    match /colleges/{id} {
+      allow read: if hasAccount();
+      allow write: if staff();
+    }
+
+    match /buses/{id} {
+      allow read: if hasAccount();
+      allow write: if staff();
+    }
+
+    // Nome e telefone do motorista: contato operacional da viagem.
+    match /drivers/{id} {
+      allow read: if hasAccount();
+      allow write: if staff();
+    }
+
+    match /routes/{id} {
+      allow read: if hasAccount();
+      allow write: if staff();
+    }
+
+    match /notices/{id} {
+      allow read: if hasAccount();
+      allow write: if staff();
+    }
+
+    // Auditoria: só a administração.
+    match /audit/{id} {
+      allow read, write: if staff();
+    }
+
+    // Comprovantes (metadados): titular e administração.
+    match /documents/{id} {
+      allow read: if isAdmin()
+        || (hasAccount() && resource.data.ownerId == me().userId);
+      allow create, update: if staff() || (
+        signedIn()
+        && getAfter(/databases/$(database)/documents/users/$(request.resource.data.ownerId)).data.authUid
+           == request.auth.uid
+      );
+      allow delete: if isAdmin();
+    }
+
+    // ------------------------------------------------------------- viagens
+
+    match /trips/{tripId} {
+      allow read: if isAdmin()
+        || (isDriver() && resource.data.driverId == me().driverId)
+        || (isApprovedStudent() && resource.data.collegeId == me().collegeId);
+      allow create, delete: if staff();
+      allow update: if staff() || driverClosesTrip() || counterChange(tripId);
+    }
+
+    // Motorista encerra a chamada: a viagem passa a concluída.
+    function driverClosesTrip() {
+      return isDriver()
+        && resource.data.driverId == me().driverId
+        && resource.data.status == 'scheduled'
+        && request.resource.data.status == 'completed'
+        && request.resource.data.diff(resource.data).affectedKeys()
+             .hasOnly(['status', '_order', '_writer', '_updatedAt']);
+    }
+
+    // Total de confirmados: só muda de 1 em 1, junto com a confirmação que
+    // causou a mudança, e nunca passa do limite de lugares.
+    function counterChange(tripId) {
+      let before = resource.data.get('_confirmed', 0);
+      let after = request.resource.data._confirmed;
+      let confId = request.resource.data._lastConfirmation;
+      let conf = /databases/$(database)/documents/confirmations/$(confId);
+      let was = exists(conf) && get(conf).data.status == 'confirmed';
+      let now = existsAfter(conf) && getAfter(conf).data.status == 'confirmed';
+      return request.resource.data.diff(resource.data).affectedKeys()
+               .hasOnly(['_confirmed', '_lastConfirmation'])
+        && after >= 0
+        && after <= resource.data.seatLimit
+        && ((after == before + 1 && !was && now)
+            || (after == before - 1 && was && !now))
+        && confirmationActor(tripId, confId);
+    }
+
+    // Quem mexeu na confirmação: o próprio estudante, ou o motorista da
+    // viagem (embarque sem confirmação).
+    function confirmationActor(tripId, confId) {
+      let conf = /databases/$(database)/documents/confirmations/$(confId);
+      let data = existsAfter(conf) ? getAfter(conf).data : get(conf).data;
+      return data.tripId == tripId
+        && ((isApprovedStudent() && data.studentId == me().userId)
+            || (isDriver() && resource.data.driverId == me().driverId));
+    }
+
+    // ------------------------------------------------ confirmações e chamada
+
+    match /confirmations/{confId} {
+      allow read: if isAdmin()
+        || (isApprovedStudent() && resource.data.studentId == me().userId)
+        || (isDriver() && resource.data._driverId == me().driverId);
+      allow create, update: if staff()
+        || studentConfirmation(confId)
+        || driverWalkIn(confId);
+      allow delete: if staff() || driverRemovesWalkIn(confId);
+    }
+
+    // Mudou de "confirmado" para "não confirmado" (ou o contrário)?
+    function statusDelta() {
+      let wasConfirmed = resource != null && resource.data.status == 'confirmed';
+      let isConfirmed = request.resource.data.status == 'confirmed';
+      return wasConfirmed == isConfirmed ? 0 : (isConfirmed ? 1 : -1);
+    }
+
+    // O total da viagem acompanha a mudança, no mesmo lote.
+    function counterFollows(tripId, confId) {
+      let delta = statusDelta();
+      return delta == 0 || (
+        tripAfter(tripId)._lastConfirmation == confId
+        && tripAfter(tripId)._confirmed
+           == tripOf(tripId).get('_confirmed', 0) + delta
+      );
+    }
+
+    function sameTripScope(trip) {
+      return request.resource.data._collegeId == trip.collegeId
+        && request.resource.data._driverId == trip.driverId;
+    }
+
+    // Estudante confirma ou cancela o próprio trecho: faculdade certa,
+    // viagem programada e antes do limite, pela hora do servidor.
+    function studentConfirmation(confId) {
+      let data = request.resource.data;
+      let trip = tripOf(data.tripId);
+      return isApprovedStudent()
+        && data.id == confId
+        && data.studentId == me().userId
+        && (resource == null
+            || (resource.data.studentId == data.studentId
+                && resource.data.tripId == data.tripId))
+        && data.get('walkIn', false) == false
+        && data.status in ['confirmed', 'cancelled']
+        && trip.collegeId == me().collegeId
+        && trip.status == 'scheduled'
+        && request.time < timestamp.value(trip.boardingDeadlineUtc)
+        && sameTripScope(trip)
+        && counterFollows(data.tripId, confId);
+    }
+
+    // Motorista inclui, na própria viagem, quem embarcou sem confirmar.
+    function driverWalkIn(confId) {
+      let data = request.resource.data;
+      let trip = tripOf(data.tripId);
+      return isDriver()
+        && data.id == confId
+        && trip.driverId == me().driverId
+        && trip.status == 'scheduled'
+        && data.walkIn == true
+        && data.status == 'confirmed'
+        && (resource == null || resource.data.tripId == data.tripId)
+        && sameTripScope(trip)
+        && counterFollows(data.tripId, confId);
+    }
+
+    function driverRemovesWalkIn(confId) {
+      let trip = tripOf(resource.data.tripId);
+      return isDriver()
+        && trip.driverId == me().driverId
+        && trip.status == 'scheduled'
+        && resource.data.get('walkIn', false) == true
+        && (resource.data.status != 'confirmed'
+            || (tripAfter(resource.data.tripId)._lastConfirmation == confId
+                && tripAfter(resource.data.tripId)._confirmed
+                   == tripOf(resource.data.tripId).get('_confirmed', 0) - 1));
+    }
+
+    // Presença: o motorista da viagem registra; o estudante lê a própria.
+    match /attendances/{id} {
+      allow read: if isAdmin()
+        || (isApprovedStudent() && resource.data.studentId == me().userId)
+        || (isDriver() && resource.data._driverId == me().driverId);
+      allow create, update: if staff() || (
+        isDriver()
+        && tripOf(request.resource.data.tripId).driverId == me().driverId
+        && tripOf(request.resource.data.tripId).status == 'scheduled'
+        && sameTripScope(tripOf(request.resource.data.tripId))
+      );
+      allow delete: if staff() || (
+        isDriver() && tripOf(resource.data.tripId).driverId == me().driverId
+      );
+    }
+
+    // Chamada: o motorista da viagem abre e encerra; o estudante da
+    // faculdade só lê (para saber se a lista já está em conferência).
+    match /rollCalls/{id} {
+      allow read: if isAdmin()
+        || (isDriver() && resource.data._driverId == me().driverId)
+        || (isApprovedStudent() && resource.data._collegeId == me().collegeId);
+      allow create, update: if staff() || (
+        isDriver()
+        && tripOf(request.resource.data.tripId).driverId == me().driverId
+        && sameTripScope(tripOf(request.resource.data.tripId))
+      );
+      allow delete: if isAdmin();
+    }
+
+    // Qualquer outra coleção: fechada.
     match /{collection}/{id} {
-      allow read, write: if hasAccount();
+      allow read, write: if false;
     }
   }
 }

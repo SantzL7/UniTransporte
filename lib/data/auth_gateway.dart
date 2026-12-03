@@ -8,8 +8,12 @@ abstract class AuthGateway {
   Future<void> signIn(String email, String password);
 
   /// Cria a credencial de uma conta nova sem trocar a sessão atual (o admin
-  /// continua logado ao criar um motorista).
-  Future<void> createAccount(String email, String password);
+  /// continua logado ao criar um motorista). Devolve o uid no provedor.
+  Future<String?> createAccount(String email, String password);
+
+  /// Conta logada no provedor (nulo no modo local).
+  String? get currentUid;
+  String? get currentEmail;
 
   /// Remove uma credencial criada por [createAccount] quando o cadastro no
   /// backend não pôde ser concluído.
@@ -48,7 +52,13 @@ class LocalAuthGateway implements AuthGateway {
       backend.authenticate(email, password);
 
   @override
-  Future<void> createAccount(String email, String password) async {}
+  Future<String?> createAccount(String email, String password) async => null;
+
+  @override
+  String? get currentUid => null;
+
+  @override
+  String? get currentEmail => null;
 
   @override
   Future<void> discardAccount(String email, String password) async {}

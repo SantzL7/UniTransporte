@@ -1,9 +1,13 @@
 import 'dart:async';
+import 'dart:convert';
+
+import 'package:crypto/crypto.dart';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_riverpod/legacy.dart';
 
+import '../core/config.dart';
 import 'auth_gateway.dart';
 import 'backend.dart';
 import 'models.dart';
@@ -75,8 +79,8 @@ class AppController extends ChangeNotifier {
       await auth.signIn(email, password);
       try {
         await backend.reloadFromStore();
-        user = backend.accountForEmail(email);
-      } on AppException {
+        user = _accountOrBootstrap(email) ?? await _bootstrapAdmin(email);
+      } on Object {
         await signOut();
         rethrow;
       }
@@ -84,6 +88,35 @@ class AppController extends ChangeNotifier {
     _sessionUserId = user.id;
     _revision++;
     notifyListeners();
+  }
+
+  UserAccount? _accountOrBootstrap(String email) {
+    try {
+      return backend.accountForEmail(email);
+    } on AppException {
+      final normalized = email.trim().toLowerCase();
+      final hash = sha256.convert(utf8.encode(normalized)).toString();
+      if (firstAdminEmailSha256.isNotEmpty &&
+          hash == firstAdminEmailSha256.trim().toLowerCase()) {
+        return null;
+      }
+      rethrow;
+    }
+  }
+
+  /// Primeiro acesso do administrador configurado num banco vazio: cria o
+  /// cadastro de administração (as regras só permitem isso a ele e enquanto
+  /// o banco não foi iniciado).
+  Future<UserAccount> _bootstrapAdmin(String email) async {
+    final uid = auth.currentUid;
+    if (uid == null) {
+      throw const AppException('Sessão encerrada.', code: 'unauthenticated');
+    }
+    backend.store.assumeAdministrator();
+    final admin = backend.bootstrapFirstAdmin(email: email, authUid: uid);
+    await backend.flush();
+    await backend.reloadFromStore();
+    return backend.accountForEmail(admin.email);
   }
 
   Future<void> signOut() async {
@@ -103,16 +136,20 @@ class AppController extends ChangeNotifier {
     required String password,
     required String collegeId,
     required List<PickedDocument> documents,
+    bool privacyConsent = false,
   }) async {
-    UserAccount register({bool dryRun = false}) => backend.registerStudent(
-      name: name,
-      email: email,
-      phone: phone,
-      password: password,
-      collegeId: collegeId,
-      documents: documents,
-      dryRun: dryRun,
-    );
+    UserAccount register({bool dryRun = false, String? authUid}) =>
+        backend.registerStudent(
+          name: name,
+          email: email,
+          phone: phone,
+          password: password,
+          collegeId: collegeId,
+          documents: documents,
+          dryRun: dryRun,
+          privacyConsent: privacyConsent,
+          authUid: authUid,
+        );
 
     if (auth.isLocal) {
       final student = mutate(register);
@@ -120,12 +157,15 @@ class AppController extends ChangeNotifier {
       return student;
     }
     final draft = register(dryRun: true);
-    await auth.createAccount(draft.email, password);
+    final uid = await auth.createAccount(draft.email, password);
     await auth.signIn(draft.email, password);
     try {
-      // Com a conta criada, carrega o banco completo e valida de novo.
+      // Com a conta criada, carrega o que ela pode ler e valida de novo.
       await backend.reloadFromStore();
-      final student = mutate(register);
+      final student = mutate(() => register(authUid: uid));
+      // Grava o cadastro e recarrega já com o perfil de estudante.
+      await backend.flush();
+      await backend.reloadFromStore();
       _sessionUserId = student.id;
       _revision++;
       notifyListeners();
@@ -151,22 +191,24 @@ class AppController extends ChangeNotifier {
     if (adminId == null) {
       throw const AppException('Sessão encerrada.', code: 'unauthenticated');
     }
-    Driver create({bool dryRun = false}) => backend.createDriver(
-      adminId: adminId,
-      name: name,
-      phone: phone,
-      license: license,
-      email: email,
-      password: password,
-      active: active,
-      dryRun: dryRun,
-    );
+    Driver create({bool dryRun = false, String? authUid}) =>
+        backend.createDriver(
+          adminId: adminId,
+          name: name,
+          phone: phone,
+          license: license,
+          email: email,
+          password: password,
+          active: active,
+          dryRun: dryRun,
+          authUid: authUid,
+        );
 
     if (auth.isLocal) return mutate<Driver>(create);
     create(dryRun: true);
-    await auth.createAccount(email, password);
+    final uid = await auth.createAccount(email, password);
     try {
-      final driver = mutate<Driver>(create);
+      final driver = mutate<Driver>(() => create(authUid: uid));
       return driver;
     } on Object {
       await auth.discardAccount(email, password);
@@ -201,6 +243,15 @@ class AppController extends ChangeNotifier {
   }
 
   Future<void> sendPasswordReset(String email) => auth.sendPasswordReset(email);
+
+  /// Pedido do titular para excluir os próprios dados (LGPD).
+  void requestDataDeletion() {
+    final user = currentUser;
+    if (user == null) {
+      throw const AppException('Sessão encerrada.', code: 'unauthenticated');
+    }
+    mutate(() => backend.requestDataDeletion(user.id));
+  }
 
   /// Restaura os dados fictícios (modo demonstração).
   Future<void> resetDemo() async {

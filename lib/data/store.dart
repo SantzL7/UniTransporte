@@ -12,6 +12,10 @@ abstract class LocalStore {
   /// Estado completo gravado por outro aparelho (tempo real). Stores locais
   /// não têm outra fonte de escrita e nunca emitem.
   Stream<String> get remoteChanges => const Stream.empty();
+
+  /// Próximas gravações são do primeiro administrador num banco vazio. Só o
+  /// Firestore precisa disso; os stores locais ignoram.
+  void assumeAdministrator() {}
 }
 
 class MemoryStore extends LocalStore {

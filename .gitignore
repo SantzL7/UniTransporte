@@ -63,3 +63,12 @@ firebase-debug.log
 firestore-debug.log
 ui-debug.log
 storage-debug.log
+
+# Testes das regras (Node)
+node_modules/
+
+# Regras do projeto real com o e-mail do primeiro administrador (dado pessoal)
+firestore.piloto.rules
+firebase.piloto.json
+# Configuração do app para o projeto real
+firebase.piloto.env.json
