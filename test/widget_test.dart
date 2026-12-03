@@ -133,7 +133,11 @@ void main() {
     testWidgets('depois do limite a tela e o backend bloqueiam', (
       tester,
     ) async {
-      final backend = await _pumpApp(tester, later: const Duration(hours: 3));
+      // Prazo da ida (cerca de +1h15) vencido, ônibus ainda não partiu.
+      final backend = await _pumpApp(
+        tester,
+        later: const Duration(minutes: 90),
+      );
       await _signIn(tester, 'maria@unitransporte.demo', 'estudante123');
       await _goTo(tester, 'Viagens');
 

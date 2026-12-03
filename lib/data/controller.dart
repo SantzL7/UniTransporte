@@ -174,6 +174,34 @@ class AppController extends ChangeNotifier {
     }
   }
 
+  Future<void> changePassword({
+    required String currentPassword,
+    required String newPassword,
+  }) async {
+    final user = currentUser;
+    if (user == null) {
+      throw const AppException('Sessão encerrada.', code: 'unauthenticated');
+    }
+    LocalBackend.validateNewPassword(newPassword);
+    if (auth.isLocal) {
+      mutate(
+        () => backend.changePassword(
+          userId: user.id,
+          currentPassword: currentPassword,
+          newPassword: newPassword,
+        ),
+      );
+      return;
+    }
+    await auth.changePassword(
+      email: user.email,
+      currentPassword: currentPassword,
+      newPassword: newPassword,
+    );
+  }
+
+  Future<void> sendPasswordReset(String email) => auth.sendPasswordReset(email);
+
   /// Restaura os dados fictícios (modo demonstração).
   Future<void> resetDemo() async {
     final adminId = currentUser?.id;

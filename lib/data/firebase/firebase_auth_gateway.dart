@@ -82,6 +82,43 @@ class FirebaseAuthGateway implements AuthGateway {
   @override
   Future<void> signOut() => _auth.signOut();
 
+  @override
+  Future<void> changePassword({
+    required String email,
+    required String currentPassword,
+    required String newPassword,
+  }) async {
+    final user = _auth.currentUser;
+    if (user == null) {
+      throw const AppException('Sessão encerrada.', code: 'unauthenticated');
+    }
+    // O Firebase exige login recente para trocar a senha: confirma a atual.
+    try {
+      await user.reauthenticateWithCredential(
+        EmailAuthProvider.credential(
+          email: email.trim().toLowerCase(),
+          password: currentPassword,
+        ),
+      );
+    } on FirebaseAuthException catch (error) {
+      final translated = _translate(error);
+      throw translated.code == 'auth'
+          ? const AppException('Senha atual incorreta.', code: 'auth')
+          : translated;
+    }
+    await _guard(() => user.updatePassword(newPassword));
+  }
+
+  @override
+  Future<void> sendPasswordReset(String email) async {
+    try {
+      await _auth.sendPasswordResetEmail(email: email.trim().toLowerCase());
+    } on FirebaseAuthException catch (error) {
+      // Não revela se o e-mail tem conta: só falhas de rede viram erro.
+      if (error.code == 'network-request-failed') throw _translate(error);
+    }
+  }
+
   /// Cria as credenciais das contas fictícias (ignora as que já existem).
   Future<void> ensureDemoAccounts(Map<String, String> credentials) async {
     for (final entry in credentials.entries) {

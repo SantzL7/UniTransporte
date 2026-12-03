@@ -181,6 +181,20 @@ class ProfileView extends ConsumerWidget {
               const SizedBox(height: 12),
               OutlinedButton.icon(
                 onPressed: () async {
+                  final changed = await showDialog<bool>(
+                    context: context,
+                    builder: (_) => const _PasswordDialog(),
+                  );
+                  if (changed == true && context.mounted) {
+                    showSuccessSnack(context, 'Senha alterada.');
+                  }
+                },
+                icon: const Icon(Icons.password),
+                label: const Text('Alterar senha'),
+              ),
+              const SizedBox(height: 8),
+              OutlinedButton.icon(
+                onPressed: () async {
                   final confirmed = await confirmAction(
                     context,
                     title: 'Sair da conta',
@@ -412,4 +426,97 @@ String _date(AppController controller, DateTime utc) {
   final local = utc.toUtc().subtract(const Duration(hours: 3));
   return '${local.day.toString().padLeft(2, '0')}/'
       '${local.month.toString().padLeft(2, '0')}/${local.year}';
+}
+
+class _PasswordDialog extends ConsumerStatefulWidget {
+  const _PasswordDialog();
+
+  @override
+  ConsumerState<_PasswordDialog> createState() => _PasswordDialogState();
+}
+
+class _PasswordDialogState extends ConsumerState<_PasswordDialog> {
+  final _formKey = GlobalKey<FormState>();
+  final _current = TextEditingController();
+  final _next = TextEditingController();
+  final _repeat = TextEditingController();
+  bool _saving = false;
+
+  @override
+  void dispose() {
+    _current.dispose();
+    _next.dispose();
+    _repeat.dispose();
+    super.dispose();
+  }
+
+  Future<void> _save() async {
+    if (!_formKey.currentState!.validate()) return;
+    setState(() => _saving = true);
+    try {
+      await ref
+          .read(appControllerProvider.notifier)
+          .changePassword(
+            currentPassword: _current.text,
+            newPassword: _next.text,
+          );
+      if (mounted) Navigator.pop(context, true);
+    } on Object catch (error) {
+      if (mounted) showErrorSnack(context, error);
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('Alterar senha'),
+      content: Form(
+        key: _formKey,
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextFormField(
+                controller: _current,
+                obscureText: true,
+                decoration: const InputDecoration(labelText: 'Senha atual'),
+                validator: (value) =>
+                    (value ?? '').isEmpty ? 'Informe a senha atual.' : null,
+              ),
+              const SizedBox(height: 12),
+              TextFormField(
+                controller: _next,
+                obscureText: true,
+                decoration: const InputDecoration(labelText: 'Nova senha'),
+                validator: (value) =>
+                    (value ?? '').length < 6 ? 'Mínimo de 6 caracteres.' : null,
+              ),
+              const SizedBox(height: 12),
+              TextFormField(
+                controller: _repeat,
+                obscureText: true,
+                decoration: const InputDecoration(
+                  labelText: 'Repita a nova senha',
+                ),
+                validator: (value) =>
+                    value != _next.text ? 'As senhas não conferem.' : null,
+              ),
+            ],
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: _saving ? null : () => Navigator.pop(context, false),
+          child: const Text('Voltar'),
+        ),
+        FilledButton(
+          onPressed: _saving ? null : _save,
+          child: const Text('Salvar'),
+        ),
+      ],
+    );
+  }
 }

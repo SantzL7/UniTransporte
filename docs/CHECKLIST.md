@@ -16,7 +16,7 @@ Baseado nos requisitos e critérios de aceite do projeto. Legenda: `[x]` impleme
 - [x] Primeiro administrador vem do seed, com procedimento documentado
 - [x] Senhas com salt e hash
 - [x] Contas de demonstração só em build de debug
-- [ ] Recuperação de senha
+- [x] Troca de senha no perfil e recuperação pelo Firebase Auth (link no emulador)
 - [x] Autenticação real com Firebase Auth (modo `BACKEND=firebase`), com sessão mantida ao reabrir o app
 
 ## 2. Estudante
@@ -25,6 +25,7 @@ Baseado nos requisitos e critérios de aceite do projeto. Legenda: `[x]` impleme
 - [x] Bloqueio das viagens enquanto a conta não estiver aprovada
 - [x] Confirmar e cancelar ida e volta de forma independente
 - [x] Reconfirmar depois de cancelar, dentro do prazo
+- [x] Vagas livres visíveis no card; viagens que já partiram saem da lista
 - [x] Prazo exibido em America/Bahia e botões desativados fora da janela
 - [x] Detalhe da viagem com rota, pontos, horários, ônibus e contato do motorista
 - [x] Avisos para o perfil e a faculdade
@@ -58,7 +59,8 @@ Baseado nos requisitos e critérios de aceite do projeto. Legenda: `[x]` impleme
 - [x] Correção de presença após o fechamento, com motivo
 - [x] Auditoria das ações administrativas
 - [x] Desativação em vez de exclusão
-- [ ] Exportar relatório de frequência (CSV ou PDF)
+- [x] Exportar frequência por estudante e lista da viagem em CSV (Excel em português)
+- [x] Frequência por estudante no período, com faltas após confirmar e embarques sem confirmação
 - [ ] Filtros e busca nas listas longas (usuários, viagens, auditoria)
 - [x] Repetir viagem por período e dias da semana, pulando conflitos e datas já atendidas
 - [x] Agenda validada: sem data passada, sem prazo vencido, sem motorista ou ônibus em saídas a menos de 90 min, limite não abaixo dos confirmados
@@ -100,7 +102,7 @@ Baseado nos requisitos e critérios de aceite do projeto. Legenda: `[x]` impleme
 
 ## 8. Qualidade e entrega
 
-- [x] `dart format`, `flutter analyze` sem avisos, `flutter test` com 61 testes
+- [x] `dart format`, `flutter analyze` sem avisos, `flutter test` com 66 testes
 - [x] Testes dos critérios de aceite no backend
 - [x] Testes de widget para login e navegação de cada perfil
 - [x] README com instalação, execução, contas e roteiro de demonstração

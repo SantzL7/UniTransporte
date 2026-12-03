@@ -581,6 +581,11 @@ class StudentTripCard extends ConsumerWidget {
                   label: 'Ônibus e motorista',
                   value: '${bus?.plate ?? '—'} · ${driver?.name ?? '—'}',
                 ),
+                InfoLine(
+                  icon: Icons.event_seat_outlined,
+                  label: 'Vagas',
+                  value: _vacancyLabel(info.confirmedCount, trip.seatLimit),
+                ),
                 if (college != null)
                   InfoLine(
                     icon: Icons.school_outlined,
@@ -859,4 +864,10 @@ String _stopLabel(Stop stop, BusRoute route, Trip trip) {
     departureTime: trip.departureTime,
   );
   return time == null ? stop.name : '${stop.name} · $time';
+}
+
+String _vacancyLabel(int confirmed, int limit) {
+  final free = limit - confirmed;
+  if (free <= 0) return 'Lotada · $confirmed de $limit lugares confirmados';
+  return '$free livre(s) · $confirmed de $limit lugares confirmados';
 }

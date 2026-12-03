@@ -6,6 +6,8 @@ import '../data/backend.dart';
 import '../data/controller.dart';
 import '../data/models.dart';
 import '../data/store.dart';
+import 'admin_frequency.dart';
+import 'export.dart';
 import 'widgets.dart';
 
 class AdminManagementScreen extends StatelessWidget {
@@ -64,6 +66,12 @@ class AdminManagementView extends StatelessWidget {
         title: 'Consultas e frequência',
         subtitle: 'Confirmados, presenças e correções por viagem',
         builder: (_) => const ReportsScreen(),
+      ),
+      _ManagementItem(
+        icon: Icons.groups_outlined,
+        title: 'Frequência por estudante',
+        subtitle: 'Presenças e faltas no período, com exportação em CSV',
+        builder: (_) => const StudentFrequencyScreen(),
       ),
       _ManagementItem(
         icon: Icons.history,
@@ -1894,9 +1902,53 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
         .where((entry) => entry.attendance?.status == AttendanceStatus.absent)
         .length;
     final pending = confirmed.length - present - absent;
+    final users = {for (final user in adminCatalogOf(ref).users) user.id: user};
 
     return DetailScaffold(
       title: 'Consultas e frequência',
+      actions: [
+        IconButton(
+          tooltip: 'Exportar lista em CSV',
+          icon: const Icon(Icons.download_outlined),
+          onPressed: trip == null || entries.isEmpty
+              ? null
+              : () => exportCsv(
+                  context,
+                  fileName:
+                      'lista_${trip.serviceDate}_${trip.direction.name}_'
+                      '${trip.departureTime.replaceAll(':', 'h')}.csv',
+                  rows: [
+                    [
+                      'Estudante',
+                      'Telefone',
+                      'Confirmação',
+                      'Presença',
+                      'Atualizado em',
+                      'Observação',
+                    ],
+                    for (final entry in entries)
+                      [
+                        users[entry.confirmation.studentId]?.name ??
+                            entry.confirmation.studentId,
+                        users[entry.confirmation.studentId]?.phone ?? '',
+                        entry.confirmation.walkIn
+                            ? 'Sem confirmação'
+                            : entry.confirmation.status ==
+                                  ConfirmationStatus.confirmed
+                            ? 'Confirmado'
+                            : 'Cancelado',
+                        (entry.attendance?.status ??
+                                AttendanceStatus.notChecked)
+                            .label,
+                        entry.attendance == null
+                            ? ''
+                            : formatDateTime(entry.attendance!.updatedAtUtc),
+                        entry.attendance?.note ?? '',
+                      ],
+                  ],
+                ),
+        ),
+      ],
       child: ListView(
         padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
         children: [

@@ -17,6 +17,16 @@ abstract class AuthGateway {
 
   Future<void> signOut();
 
+  /// Troca a senha da conta logada, conferindo a senha atual.
+  Future<void> changePassword({
+    required String email,
+    required String currentPassword,
+    required String newPassword,
+  });
+
+  /// Envia o link de redefinição de senha para o e-mail.
+  Future<void> sendPasswordReset(String email);
+
   /// E-mail da sessão salva pelo provedor (o app reabre já logado).
   String? get restoredEmail;
 
@@ -45,6 +55,23 @@ class LocalAuthGateway implements AuthGateway {
 
   @override
   Future<void> signOut() async {}
+
+  /// No modo local a troca é feita pelo [LocalBackend.changePassword].
+  @override
+  Future<void> changePassword({
+    required String email,
+    required String currentPassword,
+    required String newPassword,
+  }) async {}
+
+  @override
+  Future<void> sendPasswordReset(String email) async {
+    throw const AppException(
+      'Sem envio de e-mail no modo local. Procure a administração do '
+      'transporte para redefinir a senha.',
+      code: 'unavailable',
+    );
+  }
 
   @override
   String? get restoredEmail => null;

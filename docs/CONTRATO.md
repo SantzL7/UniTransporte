@@ -52,7 +52,7 @@ Toda operação recebe o `id` do usuário autenticado, que no backend remoto vem
 | `documentsFor` / `documentContent` | titular ou admin | `studentId` / `documentId` | metadados / bytes do arquivo (assíncrono) | `forbidden`, `not-found` |
 | `pendingStudents`, `reviewedStudents` | admin | — | lista | `forbidden` |
 | `reviewStudent` | admin | `studentId`, `approve`, `reason`, decisões por documento | conta revisada | `invalid-state` se não pendente; `validation` se rejeitar sem motivo (≥ 5 caracteres). Grava autor, horário e auditoria |
-| `eligibleTrips` | estudante aprovado | — | viagens `scheduled` da faculdade do estudante, de hoje em diante | `account-pending`, `forbidden` |
+| `eligibleTrips` | estudante aprovado | — | viagens `scheduled` da faculdade do estudante cujo ônibus ainda não partiu | `account-pending`, `forbidden` |
 | `confirmTrip` | estudante aprovado da faculdade | `tripId` | `Confirmation` | `trip-cancelled`, `forbidden`, `deadline`, `capacity`, `roll-call-open`. Idempotente: repetir devolve o mesmo registro |
 | `cancelConfirmation` | estudante aprovado | `tripId` | `Confirmation?` | `trip-cancelled`, `deadline`, `roll-call-open`. Idempotente. Não afeta o outro trecho |
 | `studentHistory` | titular ou admin | `studentId` | confirmações + presença + nome da rota | `forbidden` |
@@ -78,6 +78,8 @@ Toda operação recebe o `id` do usuário autenticado, que no backend remoto vem
 | `publishNotice`, `updateNotice` | admin | título, texto, público, faculdade opcional | `Notice` | `validation`; auditado |
 | `noticesFor` | qualquer usuário | — | avisos ativos para o perfil e a faculdade | — |
 | `dashboardStats`, `tripReport`, `auditEntries` | admin | — / `tripId` | indicadores, frequência, auditoria | `forbidden` |
+| `studentFrequency` | admin | período (`fromDate`, `toDate`), `collegeId` opcional | `StudentFrequencyRow` por estudante aprovado: confirmadas, presenças, faltas após confirmar, sem conferência, embarques sem confirmação e % de faltas | `forbidden`, `validation`; viagens canceladas não contam |
+| `changePassword` | o próprio usuário | senha atual, nova senha (≥ 6) | — | `auth` (senha atual incorreta), `validation`. No Firebase, a troca é pelo Auth, com reautenticação |
 
 ### Exemplo fictício: confirmar a volta
 

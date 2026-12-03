@@ -47,6 +47,60 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
     }
   }
 
+  Future<void> _forgotPassword() async {
+    final email = TextEditingController(text: _email.text.trim());
+    final send = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Redefinir senha'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'Enviaremos um link para redefinir a senha, se houver uma '
+              'conta com este e-mail.',
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: email,
+              keyboardType: TextInputType.emailAddress,
+              decoration: const InputDecoration(labelText: 'E-mail'),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Voltar'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Enviar link'),
+          ),
+        ],
+      ),
+    );
+    final address = email.text.trim();
+    email.dispose();
+    if (send != true || !mounted) return;
+    if (!address.contains('@')) {
+      showErrorSnack(context, const AppException('Informe um e-mail válido.'));
+      return;
+    }
+    try {
+      await ref.read(appControllerProvider.notifier).sendPasswordReset(address);
+      if (mounted) {
+        showSuccessSnack(
+          context,
+          'Se houver conta com este e-mail, o link de redefinição foi enviado.',
+        );
+      }
+    } on Object catch (error) {
+      if (mounted) showErrorSnack(context, error);
+    }
+  }
+
   /// Só em builds de desenvolvimento: preenche as credenciais fictícias.
   void _fillDemo(UserAccount user) {
     if (!demoMode) return;
@@ -163,7 +217,13 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                               icon: const Icon(Icons.login),
                               label: const Text('Entrar'),
                             ),
-                            const SizedBox(height: 10),
+                            Align(
+                              alignment: Alignment.centerRight,
+                              child: TextButton(
+                                onPressed: _forgotPassword,
+                                child: const Text('Esqueci minha senha'),
+                              ),
+                            ),
                             OutlinedButton.icon(
                               onPressed: () => context.push('/cadastro'),
                               icon: const Icon(Icons.person_add_alt_1_outlined),

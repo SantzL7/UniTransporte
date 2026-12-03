@@ -163,6 +163,117 @@ class LocalBackend {
     return user;
   }
 
+  /// Troca de senha no armazenamento local. No Firebase, quem troca é o
+  /// Firebase Auth (o hash local não é usado).
+  void changePassword({
+    required String userId,
+    required String currentPassword,
+    required String newPassword,
+  }) {
+    final user = _userById(userId);
+    if (hashPassword(currentPassword, user.passwordSalt) != user.passwordHash) {
+      throw const AppException('Senha atual incorreta.', code: 'auth');
+    }
+    validateNewPassword(newPassword);
+    final salt = newSalt();
+    _replaceUser(
+      user.copyWith(
+        passwordSalt: salt,
+        passwordHash: hashPassword(newPassword, salt),
+        updatedAtUtc: clock.nowUtc(),
+      ),
+    );
+    _persist();
+  }
+
+  static void validateNewPassword(String password) {
+    if (password.length < 6) {
+      throw const AppException(
+        'A nova senha deve ter pelo menos 6 caracteres.',
+        code: 'validation',
+      );
+    }
+  }
+
+  /// Frequência por estudante no período (datas de serviço, inclusive):
+  /// quantas viagens confirmou, em quantas embarcou, quantas faltou depois
+  /// de confirmar e quantas vezes embarcou sem confirmar. Viagens canceladas
+  /// não contam. Ordena por faltas, as maiores primeiro.
+  List<StudentFrequencyRow> studentFrequency({
+    required String adminId,
+    required String fromDate,
+    required String toDate,
+    String? collegeId,
+  }) {
+    requireAdmin(adminId);
+    if (toDate.compareTo(fromDate) < 0) {
+      throw const AppException(
+        'A data final deve ser depois da inicial.',
+        code: 'validation',
+      );
+    }
+    final trips = {
+      for (final trip in data.trips)
+        if (trip.status != TripStatus.cancelled &&
+            trip.serviceDate.compareTo(fromDate) >= 0 &&
+            trip.serviceDate.compareTo(toDate) <= 0 &&
+            (collegeId == null || trip.collegeId == collegeId))
+          trip.id: trip,
+    };
+    final rows = <String, StudentFrequencyRow>{};
+    for (final student in data.users) {
+      if (student.role != UserRole.student ||
+          student.status != AccountStatus.approved ||
+          (collegeId != null && student.collegeId != collegeId)) {
+        continue;
+      }
+      rows[student.id] = StudentFrequencyRow(
+        studentId: student.id,
+        name: student.name,
+        collegeName: _collegeName(student.collegeId),
+      );
+    }
+    for (final confirmation in data.confirmations) {
+      final trip = trips[confirmation.tripId];
+      final row = rows[confirmation.studentId];
+      if (trip == null ||
+          row == null ||
+          confirmation.status != ConfirmationStatus.confirmed) {
+        continue;
+      }
+      final status =
+          _attendanceFor(trip.id, confirmation.studentId)?.status ??
+          AttendanceStatus.notChecked;
+      if (confirmation.walkIn) {
+        row.walkIns++;
+      } else {
+        row.confirmed++;
+      }
+      switch (status) {
+        case AttendanceStatus.present:
+          row.present++;
+        case AttendanceStatus.absent:
+          row.absent++;
+        case AttendanceStatus.notChecked:
+          row.notChecked++;
+      }
+    }
+    final result = rows.values.toList()
+      ..sort((a, b) {
+        final byAbsent = b.absent.compareTo(a.absent);
+        if (byAbsent != 0) return byAbsent;
+        return a.name.toLowerCase().compareTo(b.name.toLowerCase());
+      });
+    return result;
+  }
+
+  String _collegeName(String? collegeId) {
+    for (final college in data.colleges) {
+      if (college.id == collegeId) return college.name;
+    }
+    return '—';
+  }
+
   /// Conta já autenticada por um provedor externo (Firebase Auth): a senha
   /// foi validada lá, aqui só se localiza o perfil pelo e-mail.
   UserAccount accountForEmail(String email) {
@@ -602,14 +713,20 @@ class LocalBackend {
 
   List<Trip> eligibleTrips(String studentId) {
     final student = requireApprovedStudent(studentId);
-    final today = isoDate(toBahia(clock.nowUtc()));
+    final now = clock.nowUtc();
+    final today = isoDate(toBahia(now));
     final trips =
         data.trips
             .where(
               (trip) =>
                   trip.collegeId == student.collegeId &&
                   trip.status == TripStatus.scheduled &&
-                  trip.serviceDate.compareTo(today) >= 0,
+                  trip.serviceDate.compareTo(today) >= 0 &&
+                  // Ônibus que já partiu sai da lista e fica no histórico.
+                  serviceDateTimeToUtc(
+                    trip.serviceDate,
+                    trip.departureTime,
+                  ).isAfter(now),
             )
             .toList()
           ..sort((a, b) {
@@ -2397,6 +2514,37 @@ class AdminCatalog {
   final List<Trip> trips;
   final List<UserAccount> users;
   final List<Notice> notices;
+}
+
+class StudentFrequencyRow {
+  StudentFrequencyRow({
+    required this.studentId,
+    required this.name,
+    required this.collegeName,
+  });
+
+  final String studentId;
+  final String name;
+  final String collegeName;
+
+  /// Viagens confirmadas pelo próprio estudante.
+  int confirmed = 0;
+  int present = 0;
+
+  /// Faltas depois de confirmar.
+  int absent = 0;
+
+  /// Confirmadas ainda sem conferência (viagem futura ou chamada aberta).
+  int notChecked = 0;
+
+  /// Embarques sem confirmação.
+  int walkIns = 0;
+
+  /// Faltas sobre as viagens conferidas, de 0 a 100.
+  int get absenceRate {
+    final checked = present + absent;
+    return checked == 0 ? 0 : (absent * 100 / checked).round();
+  }
 }
 
 class TripRepeatResult {

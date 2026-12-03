@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:intl/date_symbol_data_local.dart';
+import 'package:unitransporte/core/csv.dart';
 import 'package:unitransporte/core/format.dart';
 import 'package:unitransporte/data/backend.dart';
 import 'package:unitransporte/data/document_store.dart';
@@ -1272,6 +1273,135 @@ void main() {
         );
       },
     );
+  });
+
+  group('Gestão: frequência, senha e lista do estudante', () {
+    test('viagem que já partiu sai da lista do estudante', () {
+      expect(
+        backend.eligibleTrips(_maria).map((trip) => trip.id),
+        contains(_auroraIda),
+      );
+      // Ida da Aurora sai às 09:00 (Bahia); agora são 09:00 em ponto.
+      clock.instant = serviceDateTimeToUtc('2026-12-01', '09:00');
+      expect(
+        backend.eligibleTrips(_maria).map((trip) => trip.id),
+        isNot(contains(_auroraIda)),
+      );
+      expect(
+        backend.eligibleTrips(_maria).map((trip) => trip.id),
+        contains(_auroraVolta),
+      );
+    });
+
+    test('frequência conta presenças, faltas e embarques sem confirmação', () {
+      backend.reviewStudent(adminId: _admin, studentId: _lucas, approve: true);
+      backend.confirmTrip(studentId: _maria, tripId: _auroraVolta);
+      backend.openRollCall(driverUserId: _carlos, tripId: _auroraVolta);
+      backend.markAttendance(
+        driverUserId: _carlos,
+        tripId: _auroraVolta,
+        studentId: _maria,
+        status: AttendanceStatus.absent,
+      );
+      backend.addWalkIn(
+        driverUserId: _carlos,
+        tripId: _auroraVolta,
+        studentId: _lucas,
+      );
+      final rows = backend.studentFrequency(
+        adminId: _admin,
+        fromDate: '2026-12-01',
+        toDate: '2026-12-01',
+        collegeId: 'college-aurora',
+      );
+      final maria = rows.firstWhere((row) => row.studentId == _maria);
+      final lucas = rows.firstWhere((row) => row.studentId == _lucas);
+      expect(maria.absent, 1);
+      expect(maria.absenceRate, greaterThan(0));
+      expect(lucas.walkIns, 1);
+      expect(lucas.present, 1);
+      expect(lucas.confirmed, 0);
+      // Mais faltas primeiro; outra faculdade fora do filtro.
+      expect(rows.first.studentId, _maria);
+      expect(rows.map((row) => row.studentId), isNot(contains(_joao)));
+      expect(
+        () => backend.studentFrequency(
+          adminId: _maria,
+          fromDate: '2026-12-01',
+          toDate: '2026-12-01',
+        ),
+        _throwsCode('forbidden'),
+      );
+    });
+
+    test('frequência ignora viagens canceladas', () {
+      backend.confirmTrip(studentId: _maria, tripId: _auroraVolta);
+      backend.cancelTrip(
+        adminId: _admin,
+        tripId: _auroraVolta,
+        reason: 'Chuva forte na BR',
+      );
+      final maria = backend
+          .studentFrequency(
+            adminId: _admin,
+            fromDate: '2026-12-01',
+            toDate: '2026-12-01',
+          )
+          .firstWhere((row) => row.studentId == _maria);
+      final volta = backend.data.confirmations.where(
+        (c) => c.tripId == _auroraVolta && c.studentId == _maria,
+      );
+      expect(volta, isNotEmpty);
+      expect(maria.notChecked, lessThanOrEqualTo(1)); // só a ida conta
+    });
+
+    test('troca de senha confere a atual e passa a valer a nova', () {
+      expect(
+        () => backend.changePassword(
+          userId: _maria,
+          currentPassword: 'errada',
+          newPassword: 'novaSenha1',
+        ),
+        _throwsCode('auth'),
+      );
+      expect(
+        () => backend.changePassword(
+          userId: _maria,
+          currentPassword: 'estudante123',
+          newPassword: '123',
+        ),
+        _throwsCode('validation'),
+      );
+      backend.changePassword(
+        userId: _maria,
+        currentPassword: 'estudante123',
+        newPassword: 'novaSenha1',
+      );
+      expect(
+        backend.authenticate('maria@unitransporte.demo', 'novaSenha1').id,
+        _maria,
+      );
+      expect(
+        () => backend.authenticate('maria@unitransporte.demo', 'estudante123'),
+        _throwsCode('auth'),
+      );
+    });
+
+    test('CSV abre no Excel em português', () {
+      final bytes = encodeCsv([
+        ['Nome', 'Obs'],
+        ['João; Silva', 'disse "oi"'],
+      ]);
+      expect(bytes.take(3), [0xEF, 0xBB, 0xBF]);
+      expect(
+        utf8.decode(bytes.skip(3).toList()),
+        [
+          'Nome;Obs',
+          '"João; Silva";"disse ""oi"""',
+          '',
+        ].join(String.fromCharCodes([13, 10])),
+      );
+    });
   });
 }
 
