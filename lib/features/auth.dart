@@ -598,67 +598,70 @@ class _SignupScreenState extends ConsumerState<SignupScreen> {
                           'Arquivos ficam privados: apenas você e a equipe de '
                           'revisão podem acessar.',
                       child: Column(
-                        children: DocumentType.values.map((type) {
-                          final picked = _picked[type];
-                          final matches = existingDocs
-                              .where((doc) => doc.type == type)
-                              .toList();
-                          final existing = matches.isEmpty
-                              ? null
-                              : matches.first;
-                          final fileName =
-                              picked?.fileName ?? existing?.fileName;
-                          return Padding(
-                            padding: const EdgeInsets.only(bottom: 10),
-                            child: Row(
-                              children: [
-                                Icon(
-                                  picked != null || existing != null
-                                      ? Icons.check_circle_outline
-                                      : Icons.upload_file_outlined,
-                                  color: picked != null || existing != null
-                                      ? theme.colorScheme.primary
-                                      : theme.colorScheme.onSurfaceVariant,
-                                ),
-                                const SizedBox(width: 10),
-                                Expanded(
-                                  child: Column(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
-                                    children: [
-                                      Text(
-                                        type.label,
-                                        style: theme.textTheme.bodyMedium
-                                            ?.copyWith(
-                                              fontWeight: FontWeight.w600,
-                                            ),
-                                      ),
-                                      Text(
-                                        fileName ?? 'Nenhum arquivo anexado',
-                                        style: theme.textTheme.bodySmall
-                                            ?.copyWith(
-                                              color: theme
-                                                  .colorScheme
-                                                  .onSurfaceVariant,
-                                            ),
-                                        overflow: TextOverflow.ellipsis,
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                                const SizedBox(width: 8),
-                                TextButton(
-                                  onPressed: () => _pick(type),
-                                  child: Text(
+                        children: [
+                          if (demoMode) const _DemoPrivacyNotice(),
+                          ...DocumentType.values.map((type) {
+                            final picked = _picked[type];
+                            final matches = existingDocs
+                                .where((doc) => doc.type == type)
+                                .toList();
+                            final existing = matches.isEmpty
+                                ? null
+                                : matches.first;
+                            final fileName =
+                                picked?.fileName ?? existing?.fileName;
+                            return Padding(
+                              padding: const EdgeInsets.only(bottom: 10),
+                              child: Row(
+                                children: [
+                                  Icon(
                                     picked != null || existing != null
-                                        ? 'Trocar'
-                                        : 'Anexar',
+                                        ? Icons.check_circle_outline
+                                        : Icons.upload_file_outlined,
+                                    color: picked != null || existing != null
+                                        ? theme.colorScheme.primary
+                                        : theme.colorScheme.onSurfaceVariant,
                                   ),
-                                ),
-                              ],
-                            ),
-                          );
-                        }).toList(),
+                                  const SizedBox(width: 10),
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Text(
+                                          type.label,
+                                          style: theme.textTheme.bodyMedium
+                                              ?.copyWith(
+                                                fontWeight: FontWeight.w600,
+                                              ),
+                                        ),
+                                        Text(
+                                          fileName ?? 'Nenhum arquivo anexado',
+                                          style: theme.textTheme.bodySmall
+                                              ?.copyWith(
+                                                color: theme
+                                                    .colorScheme
+                                                    .onSurfaceVariant,
+                                              ),
+                                          overflow: TextOverflow.ellipsis,
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  TextButton(
+                                    onPressed: () => _pick(type),
+                                    child: Text(
+                                      picked != null || existing != null
+                                          ? 'Trocar'
+                                          : 'Anexar',
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            );
+                          }),
+                        ],
                       ),
                     ),
                     const SizedBox(height: 20),
@@ -693,6 +696,46 @@ class _SignupScreenState extends ConsumerState<SignupScreen> {
             ),
           ),
         ),
+      ),
+    );
+  }
+}
+
+/// Na demonstração, ninguém deve anexar documento pessoal real.
+class _DemoPrivacyNotice extends StatelessWidget {
+  const _DemoPrivacyNotice();
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Container(
+      width: double.infinity,
+      margin: const EdgeInsets.only(bottom: 12),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: theme.colorScheme.tertiaryContainer,
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(
+            Icons.privacy_tip_outlined,
+            color: theme.colorScheme.onTertiaryContainer,
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              'Versão de demonstração: anexe arquivos fictícios (uma foto '
+              'qualquer ou um PDF de teste). Não envie documentos pessoais '
+              'reais.',
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: theme.colorScheme.onTertiaryContainer,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }

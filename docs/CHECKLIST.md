@@ -114,7 +114,10 @@ Baseado nos requisitos e critérios de aceite do projeto. Legenda: `[x]` impleme
 - [x] Modo demonstração (`DEMO_MODE`) e botão para restaurar os dados fictícios
 - [x] Repositório Git, convenção de commits documentada e CI (GitHub Actions)
 - [x] Publicar o repositório num remoto (GitHub) com o CI passando
-- [ ] Build de release para Android (assinatura e ícone)
+- [x] Ícone próprio do app (Android e web) e manifesto web com nome e cores da marca
+- [x] Aviso no cadastro de demonstração para anexar só arquivos fictícios
+- [x] APK com Firebase testado no emulador Android, com tempo real até o navegador
+- [ ] Build de release para Android (assinatura)
 
 ## 9. Futuro, fora do MVP
 
