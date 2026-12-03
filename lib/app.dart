@@ -90,6 +90,7 @@ class AuthGate extends ConsumerWidget {
     final controller = ref.watch(appControllerProvider);
     final user = controller.currentUser;
     if (user == null) return const LoginScreen();
+    if (user.mustChangePassword) return FirstAccessPasswordScreen(user: user);
     return AppShell(user: user);
   }
 }

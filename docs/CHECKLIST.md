@@ -96,7 +96,7 @@ Baseado nos requisitos e critérios de aceite do projeto. Legenda: `[x]` impleme
 - [x] Versão do formato e migração
 - [x] Dados fictícios reproduzíveis, com opção de reset (`RESET_DEMO`)
 - [x] Firestore (coleções por entidade, tempo real) e Storage, com regras de segurança
-- [x] Leitura restrita por perfil no servidor (estudante, motorista, administração), com 22 testes de regras
+- [x] Leitura restrita por perfil no servidor (estudante, motorista, administração), com 25 testes de regras
 - [x] Prazo e lotação da confirmação conferidos pelo servidor (regras + contador por viagem)
 - [x] Termo de uso e privacidade (LGPD) no cadastro, pedido de exclusão dos dados e piloto sem documentos
 - [x] Projeto real `unitransporte-piloto` (São Paulo, plano Spark) com as regras publicadas
@@ -106,7 +106,7 @@ Baseado nos requisitos e critérios de aceite do projeto. Legenda: `[x]` impleme
 
 ## 8. Qualidade e entrega
 
-- [x] `dart format`, `flutter analyze` sem avisos, `flutter test` com 66 testes
+- [x] `dart format`, `flutter analyze` sem avisos, `flutter test` com 73 testes e 25 testes das regras do Firestore
 - [x] Testes dos critérios de aceite no backend
 - [x] Testes de widget para login e navegação de cada perfil
 - [x] README com instalação, execução, contas e roteiro de demonstração
@@ -123,7 +123,53 @@ Baseado nos requisitos e critérios de aceite do projeto. Legenda: `[x]` impleme
 - [x] APK com Firebase testado no emulador Android, com tempo real até o navegador
 - [ ] Build de release para Android (assinatura)
 
-## 9. Futuro, fora do MVP
+## 9. O que ainda falta (por prioridade)
+
+Levantado em 03/12/2026, com o piloto `unitransporte-piloto` já no ar. Os itens `[ ]` das seções acima estão repetidos aqui, na ordem em que convém fazê-los.
+
+### 9.1 Antes de abrir o piloto para os alunos
+
+- [x] Termo de uso identifica o **controlador** (equipe do projeto acadêmico UniTransporte) e o **contato do encarregado de dados** (LGPD, art. 41). O e-mail vem da configuração do piloto (`PRIVACY_CONTACT`), fora do Git.
+- [x] Administração **conclui a exclusão** pedida pelo titular: o cadastro fica anônimo, os comprovantes são apagados, o acesso (`accounts`) é removido e a ação vai para a auditoria. O histórico de viagens continua, sem identificar a pessoa.
+- [ ] Excluir também a conta do Firebase Auth (hoje manual, no console; automatizar exige Cloud Functions).
+- [ ] Testar na nuvem o **cadastro de motorista** pela administração com um motorista real (o mesmo fluxo foi testado no emulador e nos testes de tela).
+- [x] Motorista **troca a senha no primeiro acesso**: o app só libera as telas depois da troca (teste de tela).
+- [x] E-mails do Firebase Auth em **português (Brasil)** (Authentication → Modelos → idioma).
+- [ ] Cadastrar faculdades, ônibus, motoristas, rotas e viagens reais e gerar a agenda com **Repetir**.
+
+### 9.2 Segurança e confiabilidade
+
+- [ ] Levar para o servidor as regras que hoje só o app confere: chamada só no dia da viagem, confirmação bloqueada com a chamada aberta e conflitos de motorista e ônibus. Exige Cloud Functions, portanto o plano Blaze.
+- [ ] **App Check** no Firebase, para só o app oficial acessar o projeto (reduz abuso e cadastros automáticos).
+- [ ] **Verificação de e-mail** no cadastro, antes da aprovação.
+- [ ] Rodar os **testes das regras** (`test/firestore_rules`) no CI, com o Emulator Suite.
+- [ ] Testes automatizados da sincronização com o Firestore (`FirestoreStore`). Hoje ela foi conferida só manualmente, no emulador e no navegador.
+- [ ] Testes de tela para os fluxos novos: embarque sem confirmação, repetir viagem, frequência, senha, termo de uso e pedido de exclusão. Hoje eles têm testes só no backend.
+- [ ] Manter a sessão na versão web do piloto. Hoje o `index.html` apaga a sessão salva ao abrir, o que só é necessário com o emulador.
+- [ ] **Backups** do Firestore e alerta de uso (os backups programados exigem o plano Blaze; sem ele, exportar manualmente).
+- [ ] Gravações simultâneas no mesmo registro seguem "a última vale", exceto o total de confirmados, que usa incremento atômico.
+
+### 9.3 Distribuição
+
+- [ ] **Assinatura de release** do Android com keystore própria (guardada fora do Git e como segredo no CI). Hoje o APK do piloto usa a chave de desenvolvimento.
+- [ ] Publicar a versão web no **Firebase Hosting**, se o piloto também for usado pelo navegador.
+
+### 9.4 LGPD, complementos
+
+- [ ] **Exportar os meus dados** em arquivo, para o titular (portabilidade, art. 18, V).
+- [ ] Prazo de **retenção** definido com a instituição e rotina de limpeza depois do piloto.
+
+### 9.5 Experiência e gestão
+
+- [ ] Filtros e busca nas listas longas (usuários, viagens, auditoria).
+- [ ] Revisão de acessibilidade (leitor de tela, contraste, tamanho de fonte).
+- [ ] Aviso de "sem conexão" na chamada, com as marcações enviadas quando a internet voltar.
+- [ ] Destaque, no painel, para quem confirma e não comparece com frequência.
+- [ ] Lista de espera quando a viagem lota.
+- [ ] Validade semestral do comprovante de matrícula, com aviso antes de vencer.
+- [ ] Ajuste final às telas do protótipo, se houver.
+
+## 10. Futuro, fora do MVP
 
 - [ ] GPS em tempo real do ônibus
 - [ ] Notificações push (prazo encerrando, aviso novo, cadastro aprovado)

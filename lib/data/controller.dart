@@ -240,6 +240,18 @@ class AppController extends ChangeNotifier {
       currentPassword: currentPassword,
       newPassword: newPassword,
     );
+    mutate(() => backend.markPasswordChanged(user.id));
+  }
+
+  /// Administração atende o pedido de exclusão de dados (LGPD).
+  void completeDataDeletion(String userId) {
+    final adminId = currentUser?.id;
+    if (adminId == null) {
+      throw const AppException('Sessão encerrada.', code: 'unauthenticated');
+    }
+    mutate(
+      () => backend.completeDataDeletion(adminId: adminId, userId: userId),
+    );
   }
 
   Future<void> sendPasswordReset(String email) => auth.sendPasswordReset(email);

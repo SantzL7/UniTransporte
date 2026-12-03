@@ -386,6 +386,13 @@ class FirestoreStore extends LocalStore {
           final profile = _profileStub(item);
           writes.add((batch) => batch.set(profileRef, profile));
           final authUid = item['authUid'] as String?;
+          // Vínculo removido (dados excluídos) ou trocado: a conta antiga
+          // perde o acesso.
+          final previousUid = previous?['authUid'] as String?;
+          if (previousUid != null && previousUid != authUid) {
+            final oldRef = _db.collection('accounts').doc(previousUid);
+            first.add((batch) => batch.delete(oldRef));
+          }
           if (authUid != null) {
             final accountRef = _db.collection('accounts').doc(authUid);
             final account = _accountIndex(item);

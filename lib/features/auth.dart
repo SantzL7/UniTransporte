@@ -797,7 +797,7 @@ Future<void> showPrivacyTerms(BuildContext context) => showDialog<void>(
   context: context,
   builder: (context) => AlertDialog(
     title: const Text('Termo de uso e privacidade'),
-    content: const SingleChildScrollView(child: Text(privacyTermsText)),
+    content: SingleChildScrollView(child: Text(privacyTermsText)),
     actions: [
       TextButton(
         onPressed: () => Navigator.pop(context),
@@ -808,11 +808,18 @@ Future<void> showPrivacyTerms(BuildContext context) => showDialog<void>(
 );
 
 /// Texto do termo. Versão em [LocalBackend.privacyTermsVersion].
-const privacyTermsText = """
+String get privacyTermsText {
+  final contact = privacyContactEmail.isEmpty
+      ? 'pelo canal informado pela equipe do projeto'
+      : 'pelo e-mail $privacyContactEmail';
+  return """
 Versão 2026-12 · Piloto do transporte universitário Ipirá – Feira de Santana
 
+Responsável pelos dados (controlador): $privacyController.
+Encarregado de dados e contato para dúvidas e pedidos: $contact.
+
 1. Para que usamos seus dados
-Para organizar o transporte: confirmar sua ida e volta, montar a lista de embarque do motorista, registrar a presença e avisar mudanças de viagem. Não usamos seus dados para outra finalidade, nem para publicidade.
+Para organizar o transporte: confirmar sua ida e volta, montar a lista de embarque do motorista, registrar a presença e avisar mudanças de viagem. Não usamos seus dados para outra finalidade, nem para publicidade, e não os vendemos nem compartilhamos com terceiros.
 
 2. Quais dados guardamos
 Nome, e-mail, telefone, faculdade, suas confirmações e presenças, e a data em que você aceitou este termo. No piloto não pedimos documentos pessoais. A senha fica com o serviço de autenticação e não é vista pela equipe.
@@ -824,10 +831,11 @@ Você vê os seus. A administração do transporte vê o cadastro completo para 
 No Firebase (Google), em servidores no Brasil (São Paulo), com acesso protegido por regras de segurança.
 
 5. Por quanto tempo
-Durante o piloto e enquanto você usar o transporte. O histórico de presença pode ser mantido pelo tempo exigido pela instituição responsável pelo transporte.
+Durante o piloto e enquanto você usar o transporte. Ao fim do piloto, ou quando você pedir, o cadastro é excluído; o histórico de viagens pode ser mantido sem identificar você.
 
 6. Seus direitos (LGPD, art. 18)
-Você pode consultar e corrigir seus dados no Perfil, e pedir a exclusão em Perfil > Meus dados. Dúvidas: procure a administração do transporte.
+Você pode consultar e corrigir seus dados no Perfil, pedir a exclusão em Perfil > Meus dados, revogar este consentimento e tirar dúvidas $contact.
 
 Base legal: consentimento (LGPD, art. 7º, I) e execução do serviço de transporte que você solicitou (art. 7º, V).
 """;
+}

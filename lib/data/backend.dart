@@ -242,7 +242,19 @@ class LocalBackend {
         passwordSalt: salt,
         passwordHash: hashPassword(newPassword, salt),
         updatedAtUtc: clock.nowUtc(),
+        mustChangePassword: false,
       ),
+    );
+    _persist();
+  }
+
+  /// Senha trocada no provedor de identidade (Firebase Auth): libera o
+  /// acesso de quem precisava trocar a senha inicial.
+  void markPasswordChanged(String userId) {
+    final user = _userById(userId);
+    if (!user.mustChangePassword) return;
+    _replaceUser(
+      user.copyWith(mustChangePassword: false, updatedAtUtc: clock.nowUtc()),
     );
     _persist();
   }
@@ -659,12 +671,90 @@ class LocalBackend {
     _persist();
   }
 
-  /// Contas com pedido de exclusão de dados ainda registradas.
+  /// Contas com pedido de exclusão de dados ainda não atendido.
   List<UserAccount> deletionRequests(String adminId) {
     requireAdmin(adminId);
     return data.users
-        .where((user) => user.deletionRequestedAtUtc != null)
+        .where(
+          (user) =>
+              user.deletionRequestedAtUtc != null &&
+              user.anonymizedAtUtc == null,
+        )
         .toList();
+  }
+
+  /// Atende o pedido de exclusão (LGPD, art. 18, VI): apaga nome, e-mail,
+  /// telefone, comprovantes e o vínculo com a conta de acesso. Confirmações
+  /// e presenças continuam, ligadas a um cadastro anônimo, para não
+  /// distorcer o histórico das viagens. A conta no provedor de identidade
+  /// (Firebase Auth) é excluída à parte, no console.
+  UserAccount completeDataDeletion({
+    required String adminId,
+    required String userId,
+  }) {
+    final admin = requireAdmin(adminId);
+    final user = _userById(userId);
+    if (user.id == admin.id) {
+      throw const AppException(
+        'A administração não pode excluir o próprio cadastro por aqui.',
+        code: 'forbidden',
+      );
+    }
+    if (user.anonymizedAtUtc != null) {
+      throw const AppException(
+        'Os dados deste cadastro já foram excluídos.',
+        code: 'invalid-state',
+      );
+    }
+    final now = clock.nowUtc();
+    final anonymous = UserAccount(
+      id: user.id,
+      name: 'Titular excluído',
+      email: 'excluido-${user.id}@removido.invalid',
+      phone: '',
+      passwordSalt: '',
+      passwordHash: '',
+      role: user.role,
+      status: AccountStatus.rejected,
+      collegeId: user.collegeId,
+      driverId: user.driverId,
+      rejectionReason: 'Dados pessoais excluídos a pedido do titular.',
+      reviewedBy: admin.id,
+      reviewedAtUtc: now,
+      createdAtUtc: user.createdAtUtc,
+      updatedAtUtc: now,
+      deletionRequestedAtUtc: user.deletionRequestedAtUtc ?? now,
+      anonymizedAtUtc: now,
+    );
+    _replaceUser(anonymous);
+    final documents = data.documents
+        .where((doc) => doc.ownerId == user.id)
+        .toList();
+    for (final doc in documents) {
+      data.documents.remove(doc);
+      _report(documentStore.delete(doc.id));
+    }
+    final driverId = user.driverId;
+    if (driverId != null) {
+      final index = data.drivers.indexWhere((item) => item.id == driverId);
+      if (index >= 0) {
+        data.drivers[index] = data.drivers[index].copyWith(
+          name: 'Motorista excluído',
+          phone: '',
+          license: '',
+          active: false,
+        );
+      }
+    }
+    _audit(
+      actor: admin,
+      action: 'Excluir dados pessoais',
+      entity: 'usuario',
+      entityId: user.id,
+      details: 'Pedido do titular atendido (LGPD). Histórico mantido anônimo.',
+    );
+    _persist();
+    return anonymous;
   }
 
   List<StudentDocument> documentsFor({
@@ -1669,6 +1759,9 @@ class LocalBackend {
       reviewedBy: admin.id,
       reviewedAtUtc: now,
       authUid: authUid,
+      // A senha foi definida pela administração: o motorista troca no
+      // primeiro acesso.
+      mustChangePassword: true,
     );
     // `dryRun`: só valida (usado antes de criar a conta no Firebase Auth).
     if (dryRun) return driver;

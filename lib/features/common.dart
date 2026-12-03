@@ -241,7 +241,7 @@ class ProfileView extends ConsumerWidget {
                 onPressed: () async {
                   final changed = await showDialog<bool>(
                     context: context,
-                    builder: (_) => const _PasswordDialog(),
+                    builder: (_) => const PasswordDialog(),
                   );
                   if (changed == true && context.mounted) {
                     showSuccessSnack(context, 'Senha alterada.');
@@ -486,14 +486,84 @@ String _date(AppController controller, DateTime utc) {
       '${local.month.toString().padLeft(2, '0')}/${local.year}';
 }
 
-class _PasswordDialog extends ConsumerStatefulWidget {
-  const _PasswordDialog();
+class PasswordDialog extends ConsumerStatefulWidget {
+  const PasswordDialog({super.key, this.firstAccess = false});
+
+  /// Primeiro acesso com senha definida pela administração: não dá para
+  /// voltar sem trocar.
+  final bool firstAccess;
 
   @override
-  ConsumerState<_PasswordDialog> createState() => _PasswordDialogState();
+  ConsumerState<PasswordDialog> createState() => _PasswordDialogState();
 }
 
-class _PasswordDialogState extends ConsumerState<_PasswordDialog> {
+/// Primeiro acesso de quem recebeu a senha da administração (motorista): o
+/// app só libera as telas depois da troca.
+class FirstAccessPasswordScreen extends ConsumerWidget {
+  const FirstAccessPasswordScreen({super.key, required this.user});
+
+  final UserAccount user;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final theme = Theme.of(context);
+    return Scaffold(
+      body: SafeArea(
+        child: Center(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(24),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 460),
+              child: SectionCard(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Icon(
+                      Icons.password,
+                      size: 40,
+                      color: theme.colorScheme.primary,
+                    ),
+                    const SizedBox(height: 12),
+                    Text(
+                      'Olá, ${user.name.split(' ').first}',
+                      style: theme.textTheme.titleLarge?.copyWith(
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    const Text(
+                      'Sua senha foi criada pela administração. Para '
+                      'proteger sua conta, defina uma senha só sua antes de '
+                      'continuar.',
+                    ),
+                    const SizedBox(height: 20),
+                    FilledButton.icon(
+                      onPressed: () => showDialog<bool>(
+                        context: context,
+                        barrierDismissible: false,
+                        builder: (_) => const PasswordDialog(firstAccess: true),
+                      ),
+                      icon: const Icon(Icons.lock_reset),
+                      label: const Text('Definir minha senha'),
+                    ),
+                    const SizedBox(height: 8),
+                    TextButton(
+                      onPressed: () =>
+                          ref.read(appControllerProvider.notifier).signOut(),
+                      child: const Text('Sair'),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _PasswordDialogState extends ConsumerState<PasswordDialog> {
   final _formKey = GlobalKey<FormState>();
   final _current = TextEditingController();
   final _next = TextEditingController();
@@ -539,7 +609,11 @@ class _PasswordDialogState extends ConsumerState<_PasswordDialog> {
               TextFormField(
                 controller: _current,
                 obscureText: true,
-                decoration: const InputDecoration(labelText: 'Senha atual'),
+                decoration: InputDecoration(
+                  labelText: widget.firstAccess
+                      ? 'Senha recebida da administração'
+                      : 'Senha atual',
+                ),
                 validator: (value) =>
                     (value ?? '').isEmpty ? 'Informe a senha atual.' : null,
               ),

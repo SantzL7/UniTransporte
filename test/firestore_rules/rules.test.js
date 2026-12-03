@@ -14,6 +14,7 @@ import {
 } from '@firebase/rules-unit-testing';
 import {
   collection,
+  deleteDoc,
   doc,
   getDoc,
   getDocs,
@@ -303,6 +304,29 @@ describe('administração', () => {
     await assertSucceeds(getDocs(collection(db, 'audit')));
     await assertSucceeds(updateDoc(doc(db, 'accounts/uid-lucas'), { status: 'approved' }));
     await assertSucceeds(updateDoc(doc(db, 'trips/t-serra'), { seatLimit: 30 }));
+  });
+});
+
+describe('LGPD e primeiro acesso', () => {
+  test('motorista marca a própria troca de senha, sem mudar o perfil', async () => {
+    const db = as(people.carlos);
+    await assertSucceeds(updateDoc(doc(db, 'users/user-carlos'), { mustChangePassword: false }));
+    await assertFails(updateDoc(doc(db, 'users/user-carlos'), { role: 'admin' }));
+  });
+
+  test('só a administração remove o acesso de um titular', async () => {
+    await assertFails(deleteDoc(doc(as(people.maria), 'accounts/uid-joao')));
+    await assertFails(deleteDoc(doc(as(people.carlos), 'accounts/uid-joao')));
+    await assertSucceeds(deleteDoc(doc(as(people.admin), 'accounts/uid-joao')));
+  });
+
+  test('conta sem índice de acesso não lê mais nada', async () => {
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      await deleteDoc(doc(ctx.firestore(), 'accounts/uid-joao'));
+    });
+    const db = as(people.joao);
+    await assertFails(getDoc(doc(db, 'users/user-joao')));
+    await assertFails(getDocs(query(collection(db, 'trips'), where('collegeId', '==', 'serra'))));
   });
 });
 

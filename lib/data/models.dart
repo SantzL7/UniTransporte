@@ -426,7 +426,16 @@ class UserAccount {
     this.authUid,
     this.privacyConsentAtUtc,
     this.deletionRequestedAtUtc,
+    this.anonymizedAtUtc,
+    this.mustChangePassword = false,
   });
+
+  /// Quando os dados pessoais foram excluídos (o cadastro fica anônimo, só
+  /// para manter o histórico de viagens).
+  final DateTime? anonymizedAtUtc;
+
+  /// Senha definida pela administração: o titular troca no primeiro acesso.
+  final bool mustChangePassword;
 
   /// Conta correspondente no Firebase Auth (vínculo usado pelas regras).
   final String? authUid;
@@ -470,8 +479,11 @@ class UserAccount {
     DateTime? updatedAtUtc,
     String? authUid,
     DateTime? deletionRequestedAtUtc,
+    bool? mustChangePassword,
   }) => UserAccount(
     id: id,
+    anonymizedAtUtc: anonymizedAtUtc,
+    mustChangePassword: mustChangePassword ?? this.mustChangePassword,
     authUid: authUid ?? this.authUid,
     privacyConsentAtUtc: privacyConsentAtUtc,
     deletionRequestedAtUtc:
@@ -515,6 +527,9 @@ class UserAccount {
       'privacyConsentAtUtc': _dateToJson(privacyConsentAtUtc!),
     if (deletionRequestedAtUtc != null)
       'deletionRequestedAtUtc': _dateToJson(deletionRequestedAtUtc!),
+    if (anonymizedAtUtc != null)
+      'anonymizedAtUtc': _dateToJson(anonymizedAtUtc!),
+    if (mustChangePassword) 'mustChangePassword': true,
   };
 
   factory UserAccount.fromJson(Map<String, Object?> json) => UserAccount(
@@ -526,6 +541,10 @@ class UserAccount {
     deletionRequestedAtUtc: json['deletionRequestedAtUtc'] == null
         ? null
         : _dateFromJson(json['deletionRequestedAtUtc']),
+    anonymizedAtUtc: json['anonymizedAtUtc'] == null
+        ? null
+        : _dateFromJson(json['anonymizedAtUtc']),
+    mustChangePassword: json['mustChangePassword'] == true,
     name: json['name']! as String,
     email: json['email']! as String,
     phone: json['phone']! as String,

@@ -1403,6 +1403,88 @@ void main() {
       );
     });
   });
+
+  group('LGPD e primeiro acesso', () {
+    test('administração conclui a exclusão e o histórico fica anônimo', () {
+      backend.confirmTrip(studentId: _joao, tripId: 'trip-serra-volta-hoje');
+      backend.requestDataDeletion(_joao);
+      expect(backend.deletionRequests(_admin).map((u) => u.id), [_joao]);
+
+      backend.completeDataDeletion(adminId: _admin, userId: _joao);
+      final anonymous = _user(_joao);
+      expect(anonymous.name, 'Titular excluído');
+      expect(anonymous.phone, isEmpty);
+      expect(anonymous.email, isNot('joao@unitransporte.demo'));
+      expect(anonymous.email, endsWith('@removido.invalid'));
+      expect(anonymous.authUid, isNull);
+      expect(anonymous.anonymizedAtUtc, isNotNull);
+      expect(backend.data.documents.where((d) => d.ownerId == _joao), isEmpty);
+      // Histórico mantido, sem identificar a pessoa.
+      expect(
+        backend.data.confirmations.where((c) => c.studentId == _joao),
+        isNotEmpty,
+      );
+      expect(backend.deletionRequests(_admin), isEmpty);
+      expect(
+        () => backend.authenticate('joao@unitransporte.demo', 'estudante123'),
+        _throwsCode('auth'),
+      );
+      expect(
+        backend.auditEntries(_admin).first.action,
+        'Excluir dados pessoais',
+      );
+    });
+
+    test('só a administração exclui, e não o próprio cadastro', () {
+      expect(
+        () => backend.completeDataDeletion(adminId: _maria, userId: _joao),
+        _throwsCode('forbidden'),
+      );
+      expect(
+        () => backend.completeDataDeletion(adminId: _admin, userId: _admin),
+        _throwsCode('forbidden'),
+      );
+    });
+
+    test('motorista criado pela administração troca a senha no 1º acesso', () {
+      backend.createDriver(
+        adminId: _admin,
+        name: 'Paulo Teste',
+        phone: '(75) 98888-2222',
+        license: 'CNH-123',
+        email: 'paulo@exemplo.com',
+        password: 'inicial1',
+      );
+      final paulo = backend.accountForEmail('paulo@exemplo.com');
+      expect(paulo.mustChangePassword, isTrue);
+      backend.changePassword(
+        userId: paulo.id,
+        currentPassword: 'inicial1',
+        newPassword: 'minhaSenha9',
+      );
+      expect(
+        backend.accountForEmail('paulo@exemplo.com').mustChangePassword,
+        isFalse,
+      );
+    });
+
+    test('troca feita no provedor de identidade também libera o acesso', () {
+      backend.createDriver(
+        adminId: _admin,
+        name: 'Paula Teste',
+        phone: '(75) 98888-3333',
+        license: 'CNH-456',
+        email: 'paula@exemplo.com',
+        password: 'inicial1',
+      );
+      final paula = backend.accountForEmail('paula@exemplo.com');
+      backend.markPasswordChanged(paula.id);
+      expect(
+        backend.accountForEmail('paula@exemplo.com').mustChangePassword,
+        isFalse,
+      );
+    });
+  });
 }
 
 class _RemoteStore extends MemoryStore {

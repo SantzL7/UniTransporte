@@ -123,12 +123,48 @@ class AdminDashboardView extends ConsumerWidget {
             child: Column(
               children: [
                 for (final requester in backend.deletionRequests(user.id))
-                  InfoLine(
-                    icon: Icons.person_remove_outlined,
-                    label: requester.name,
-                    value:
-                        '${requester.email} · pedido em '
-                        '${formatDateTime(requester.deletionRequestedAtUtc!)}',
+                  Row(
+                    children: [
+                      Expanded(
+                        child: InfoLine(
+                          icon: Icons.person_remove_outlined,
+                          label: requester.name,
+                          value:
+                              '${requester.email} · pedido em '
+                              '${formatDateTime(requester.deletionRequestedAtUtc!)}',
+                        ),
+                      ),
+                      TextButton(
+                        onPressed: () async {
+                          final confirmed = await confirmAction(
+                            context,
+                            title: 'Excluir dados de ${requester.name}?',
+                            message:
+                                'Nome, e-mail, telefone e comprovantes serão '
+                                'apagados e o acesso será removido. O '
+                                'histórico de viagens fica anônimo. Não dá '
+                                'para desfazer. Depois, exclua também a conta '
+                                'em Authentication, no console do Firebase.',
+                            confirmLabel: 'Excluir dados',
+                            destructive: true,
+                          );
+                          if (!confirmed || !context.mounted) return;
+                          try {
+                            ref
+                                .read(appControllerProvider.notifier)
+                                .completeDataDeletion(requester.id);
+                            showSuccessSnack(
+                              context,
+                              'Dados excluídos. Remova também a conta em '
+                              'Authentication no console.',
+                            );
+                          } on Object catch (error) {
+                            showErrorSnack(context, error);
+                          }
+                        },
+                        child: const Text('Concluir exclusão'),
+                      ),
+                    ],
                   ),
               ],
             ),

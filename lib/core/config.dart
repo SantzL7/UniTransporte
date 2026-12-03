@@ -68,3 +68,13 @@ const bool documentsEnabled = bool.fromEnvironment(
   'DOCUMENTS',
   defaultValue: true,
 );
+
+/// Responsável pelos dados (controlador, LGPD) citado no termo de uso.
+const String privacyController = String.fromEnvironment(
+  'PRIVACY_CONTROLLER',
+  defaultValue: 'equipe do projeto acadêmico UniTransporte',
+);
+
+/// Contato do encarregado de dados citado no termo. Vem da configuração do
+/// piloto (fora do Git), para o e-mail pessoal não ficar no repositório.
+const String privacyContactEmail = String.fromEnvironment('PRIVACY_CONTACT');

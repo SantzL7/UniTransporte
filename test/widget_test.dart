@@ -23,6 +23,8 @@ Future<LocalBackend> _pumpApp(
     store: MemoryStore(),
     clock: FixedClock(_seedAt.add(later)),
   );
+  // O roteador é global: cada teste começa na tela inicial.
+  appRouter.go('/');
   tester.view.physicalSize = const Size(1080, 2340);
   tester.view.devicePixelRatio = 2.6;
   addTearDown(tester.view.reset);
@@ -284,6 +286,75 @@ void main() {
         ),
         findsOneWidget,
       );
+    });
+  });
+
+  group('Motorista: primeiro acesso', () {
+    testWidgets('troca a senha definida pela administração antes de usar', (
+      tester,
+    ) async {
+      final backend = await _pumpApp(tester);
+      backend.createDriver(
+        adminId: _admin,
+        name: 'Paulo Teste',
+        phone: '(75) 98888-2222',
+        license: 'CNH-123',
+        email: 'paulo@exemplo.com',
+        password: 'inicial1',
+      );
+      await _signIn(tester, 'paulo@exemplo.com', 'inicial1');
+      expect(find.text('Definir minha senha'), findsOneWidget);
+      expect(find.byType(NavigationBar), findsNothing);
+
+      await _tap(tester, find.text('Definir minha senha'));
+      await tester.enterText(
+        find.widgetWithText(TextFormField, 'Senha recebida da administração'),
+        'inicial1',
+      );
+      await tester.enterText(
+        find.widgetWithText(TextFormField, 'Nova senha'),
+        'minhaSenha9',
+      );
+      await tester.enterText(
+        find.widgetWithText(TextFormField, 'Repita a nova senha'),
+        'minhaSenha9',
+      );
+      await _tap(tester, find.text('Salvar'));
+
+      expect(find.byType(NavigationBar), findsOneWidget);
+      expect(find.text('Minhas viagens'), findsOneWidget);
+    });
+  });
+
+  group('LGPD: termo e exclusão', () {
+    testWidgets('cadastro só é enviado com o termo aceito', (tester) async {
+      await _pumpApp(tester);
+      await _tap(tester, find.text('Criar conta de estudante'));
+      final submit = find.widgetWithText(FilledButton, 'Enviar cadastro');
+      await tester.ensureVisible(submit);
+      expect(tester.widget<FilledButton>(submit).onPressed, isNull);
+      await _tap(tester, find.byType(Checkbox));
+      expect(tester.widget<FilledButton>(submit).onPressed, isNotNull);
+    });
+
+    testWidgets('estudante pede exclusão e a administração conclui', (
+      tester,
+    ) async {
+      final backend = await _pumpApp(tester);
+      await _signIn(tester, 'maria@unitransporte.demo', 'estudante123');
+      await _goTo(tester, 'Perfil');
+      // O botão fica no fim do Perfil, fora da área visível da lista.
+      await tester.ensureVisible(
+        find.text('Pedir exclusão dos meus dados', skipOffstage: false),
+      );
+      await tester.pumpAndSettle();
+      await _tap(tester, find.text('Pedir exclusão dos meus dados'));
+      await _tap(tester, find.text('Pedir exclusão'));
+      expect(find.textContaining('Pedido enviado em'), findsOneWidget);
+
+      expect(backend.deletionRequests(_admin).single.id, _maria);
+      backend.completeDataDeletion(adminId: _admin, userId: _maria);
+      expect(_account(backend, _maria).name, 'Titular excluído');
     });
   });
 }
