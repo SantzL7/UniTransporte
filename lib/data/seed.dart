@@ -262,6 +262,16 @@ AppData buildSeed(DateTime nowUtc) {
     departureWall(addMinutes).subtract(Duration(minutes: beforeMinutes)),
   );
 
+  // Volta de hoje: até 8 h depois de agora, mas no mesmo dia (no máximo
+  // 23:30), para a chamada da volta poder ser feita na demonstração mesmo à
+  // tarde ou à noite. Nunca menos de 3 h depois de agora.
+  final minutesToEndOfDay =
+      (23 * 60 + 30) - (nowLocal.hour * 60 + nowLocal.minute);
+  int returnOffset(int extra) {
+    final capped = minutesToEndOfDay < 480 ? minutesToEndOfDay : 480;
+    return (capped < 180 ? 180 : capped) + extra;
+  }
+
   final tomorrow = isoDate(nowLocal.add(const Duration(days: 1)));
   final yesterday = isoDate(nowLocal.subtract(const Duration(days: 1)));
 
@@ -312,12 +322,12 @@ AppData buildSeed(DateTime nowUtc) {
     ),
     trip(
       id: 'trip-aurora-volta-hoje',
-      date: serviceDateFor(480),
+      date: serviceDateFor(returnOffset(0)),
       direction: TripDirection.inbound,
       routeId: 'route-aurora-volta',
       collegeId: 'college-aurora',
-      departureTime: departure(480),
-      deadlineUtc: deadlineFor(480, 45),
+      departureTime: departure(returnOffset(0)),
+      deadlineUtc: deadlineFor(returnOffset(0), 45),
       busId: 'bus-1',
       driverId: 'driver-carlos',
       limit: 32,
@@ -337,12 +347,12 @@ AppData buildSeed(DateTime nowUtc) {
     ),
     trip(
       id: 'trip-serra-volta-hoje',
-      date: serviceDateFor(495),
+      date: serviceDateFor(returnOffset(15)),
       direction: TripDirection.inbound,
       routeId: 'route-serra-volta',
       collegeId: 'college-serra',
-      departureTime: departure(495),
-      deadlineUtc: deadlineFor(495, 45),
+      departureTime: departure(returnOffset(15)),
+      deadlineUtc: deadlineFor(returnOffset(15), 45),
       busId: 'bus-2',
       driverId: 'driver-renata',
       limit: 28,

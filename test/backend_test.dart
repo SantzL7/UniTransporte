@@ -1485,6 +1485,17 @@ void main() {
       );
     });
   });
+
+  test('demonstração à tarde mantém a volta de hoje no mesmo dia', () {
+    // 16:50 na Bahia (19:50 UTC): a volta não pode passar da meia-noite.
+    final seed = buildSeed(DateTime.utc(2026, 12, 3, 19, 50));
+    final volta = seed.trips.firstWhere((t) => t.id == _auroraVolta);
+    final ida = seed.trips.firstWhere((t) => t.id == _auroraIda);
+    expect(volta.serviceDate, '2026-12-03');
+    expect(ida.serviceDate, '2026-12-03');
+    expect(volta.departureTime.compareTo(ida.departureTime), greaterThan(0));
+    expect(volta.departureTime.compareTo('23:31'), lessThan(0));
+  });
 }
 
 class _RemoteStore extends MemoryStore {

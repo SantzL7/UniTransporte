@@ -64,6 +64,8 @@ Na primeira vez, a pasta `firebase-data` ainda não existe. Rode sem o `--import
 firebase emulators:start --project demo-unitransporte --export-on-exit=./firebase-data
 ```
 
+> **Dados salvos antes das regras por perfil (dezembro de 2026):** o seed antigo não tem o índice `accounts`, e o login falha com "sem cadastro". Apague a pasta `firebase-data` antes de subir o emulador, ou abra o app uma vez com `--dart-define=RESET_DEMO=true`.
+
 **2. Rode o app** em outro terminal. No primeiro uso, o app cria as contas fictícias no Firebase Auth e grava o seed no Firestore, autenticado como o primeiro administrador.
 
 No navegador:
@@ -218,6 +220,8 @@ Em builds de desenvolvimento (`flutter run`) ou com `--dart-define=DEMO_MODE=tru
 São credenciais fictícias, válidas só no armazenamento local ou no Firebase Emulator.
 
 ## Roteiro de demonstração
+
+Para apresentar em 6 a 8 minutos, siga [docs/APRESENTACAO.md](docs/APRESENTACAO.md). Abaixo, o roteiro completo.
 
 1. **Cadastro:** em "Criar conta de estudante", preencha nome, e-mail, telefone e faculdade e anexe os três comprovantes (identidade, matrícula, residência). Ao entrar, a conta aparece como *pendente* e as viagens ficam bloqueadas.
 2. **Rejeição:** entre como `bia@...` e veja o motivo da rejeição. Corrija e reenvie, e o cadastro volta para análise.
