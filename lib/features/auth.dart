@@ -1,6 +1,7 @@
 import 'package:file_picker/file_picker.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
@@ -304,6 +305,17 @@ class _SignupScreenState extends ConsumerState<SignupScreen> {
           bytes: bytes,
         );
       });
+    } on PlatformException catch (error) {
+      if (!mounted) return;
+      showErrorSnack(
+        context,
+        AppException(
+          error.code == 'explorer_not_found'
+              ? 'Nenhum app de arquivos disponível neste aparelho para '
+                    'selecionar o documento.'
+              : 'Não foi possível abrir o seletor de arquivos.',
+        ),
+      );
     } on Object catch (error) {
       if (mounted) showErrorSnack(context, error);
     }

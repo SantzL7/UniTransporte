@@ -78,7 +78,7 @@ Baseado nos requisitos e critérios de aceite do projeto. Legenda: `[x]` impleme
 - [x] Estados de carregamento, erro, lista vazia e sucesso
 - [x] Status com texto e ícone, além de cor
 - [x] Erros do backend exibidos em SnackBar
-- [ ] Revisão de acessibilidade (leitor de tela, contraste, tamanho de fonte)
+- [ ] Revisão de acessibilidade (leitor de tela, contraste, tamanho de fonte). Já observado: o leitor de tela anuncia o valor da barra de progresso ("100,") antes do resumo da chamada
 - [ ] Ajuste final às telas do protótipo, se houver
 
 ## 7. Dados, contrato e persistência
@@ -100,9 +100,11 @@ Baseado nos requisitos e critérios de aceite do projeto. Legenda: `[x]` impleme
 - [x] README com instalação, execução, contas e roteiro de demonstração
 - [x] Demonstração completa no navegador
 - [x] Testes de widget para confirmação, chamada e aprovação
-- [ ] Execução no emulador ou aparelho Android
+- [x] Execução no emulador Android (API 35): login, confirmação por trecho, chamada da volta, histórico e persistência após reiniciar o app
+- [x] Cadastro completo no Android com o seletor de arquivos do sistema (imagem Google APIs): anexo dos três comprovantes, revisão do documento pelo admin, aprovação com auditoria e acesso só às viagens da faculdade
+- [ ] Ajustar horários dos pontos às viagens "de hoje" geradas pelo seed (hoje os pontos mantêm os horários fixos da rota)
 - [x] Repositório Git, convenção de commits documentada e CI (GitHub Actions)
-- [ ] Publicar o repositório num remoto (GitHub) para o CI rodar
+- [x] Publicar o repositório num remoto (GitHub) com o CI passando
 - [ ] Build de release para Android (assinatura e ícone)
 
 ## 9. Futuro, fora do MVP

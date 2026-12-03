@@ -43,7 +43,23 @@ flutter pub get
 flutter run -d chrome
 ```
 
-Para Android, use `flutter run -d <id-do-emulador>`, com o id listado por `flutter devices`.
+Para Android, use `flutter run -d <id-do-emulador>`, com o id listado por `flutter devices`. Para iniciar um emulador já criado no Android Studio:
+
+```powershell
+flutter emulators --launch <nome-do-avd>
+```
+
+Também dá para instalar o APK de debug direto:
+
+```powershell
+flutter build apk --debug
+```
+
+```powershell
+adb install -r build\app\outputs\flutter-apk\app-debug.apk
+```
+
+O anexo de comprovantes usa o seletor de arquivos do sistema. Imagens de emulador do tipo **ATD** (*Automated Test Device*) não trazem esse app, e o cadastro avisa que não há app de arquivos. Para testar o anexo, use um aparelho real ou um emulador com imagem **Google APIs**.
 
 ### Dados locais
 
@@ -112,7 +128,7 @@ flutter test
 - `test/backend_test.dart` cobre os critérios de aceite no backend: cadastro pendente, permissões de aprovação e de documentos, auditoria, motivo de rejeição, separação por faculdade, independência entre ida e volta, idempotência e concorrência, limite exato, escopo do motorista, chamada da volta até o histórico, falta na ida, correção pelo admin, viagem cancelada, contato do motorista e persistência.
 - `test/widget_test.dart` testa o login e a navegação de cada perfil e os fluxos de tela: cancelar e reconfirmar a ida mantendo a volta, bloqueio depois do prazo, chamada da volta (presença, encerramento e bloqueio com pendentes), aprovação com auditoria e rejeição com motivo.
 
-Última execução (29/11/2026): `flutter analyze` sem problemas, `flutter test` com 42 testes aprovados. O roteiro de demonstração foi percorrido no navegador (`flutter run -d web-server`), exceto o anexo de arquivos no cadastro novo, que depende do seletor de arquivos do sistema.
+Última execução (03/12/2026): `flutter analyze` sem problemas, `flutter test` com 42 testes aprovados. O roteiro de demonstração foi percorrido no navegador (`flutter run -d web-server`) e no emulador Android API 35 (imagem ATD) com o APK de debug: login, cancelamento e reconfirmação da ida com a volta mantida, chamada da volta (bloqueio com pendente e encerramento), histórico do estudante e persistência após reiniciar o app. Num emulador API 35 com imagem Google APIs, o cadastro novo foi concluído pelo seletor de arquivos do sistema: anexo dos três comprovantes, visualização do documento pelo admin, aprovação registrada na auditoria e acesso só às viagens da faculdade escolhida.
 
 ## Integração contínua
 
