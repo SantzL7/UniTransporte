@@ -309,7 +309,7 @@ class AdminDashboardView extends ConsumerWidget {
                           leading: const Icon(Icons.history, size: 20),
                           title: Text(entry.action),
                           subtitle: Text(
-                            '${entry.actorName} · ${formatDateTime(entry.atUtc)}',
+                            '${entry.actorName} · ${formatDateTime(entry.recordedAtUtc)}',
                           ),
                         ),
                       )

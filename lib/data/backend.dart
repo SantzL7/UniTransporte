@@ -141,17 +141,33 @@ class LocalBackend {
   }
 
   Future<void> _lastSave = Future.value();
+  Object? _lastSaveError;
 
   void _persist() {
     final previous = _lastSave;
     // Gravações em ordem: a próxima só começa depois da anterior.
     final next = previous.then((_) => store.save(data.encode()));
-    _lastSave = next.catchError((Object _) {});
+    _lastSave = next.then(
+      (_) => _lastSaveError = null,
+      onError: (Object error) => _lastSaveError = error,
+    );
     _report(next);
   }
 
-  /// Espera as gravações pendentes chegarem ao servidor.
-  Future<void> flush() => _lastSave;
+  /// Espera as gravações pendentes chegarem ao servidor. Com
+  /// [throwOnError], falha se a última gravação foi recusada.
+  Future<void> flush({bool throwOnError = false}) async {
+    await _lastSave;
+    final error = _lastSaveError;
+    if (throwOnError && error != null) {
+      throw error is AppException
+          ? error
+          : const AppException(
+              'Não foi possível concluir no servidor. Tente de novo.',
+              code: 'unavailable',
+            );
+    }
+  }
 
   /// Primeiro administrador de um banco vazio (projeto real do piloto). A
   /// conta já existe no provedor de identidade; aqui nasce o cadastro.
@@ -245,6 +261,7 @@ class LocalBackend {
         mustChangePassword: false,
       ),
     );
+    _log(user, 'Trocar senha', 'usuario', user.id);
     _persist();
   }
 
@@ -256,6 +273,7 @@ class LocalBackend {
     _replaceUser(
       user.copyWith(mustChangePassword: false, updatedAtUtc: clock.nowUtc()),
     );
+    _log(user, 'Trocar senha', 'usuario', user.id);
     _persist();
   }
 
@@ -381,7 +399,20 @@ class LocalBackend {
       if (uid != null) seed.users[i] = seed.users[i].copyWith(authUid: uid);
     }
     await storeSeedDocuments(seed, documentStore);
+    // A auditoria não se apaga: os registros anteriores continuam.
+    final history = List<AuditEntry>.of(data.audit);
     data.replaceWith(seed);
+    final seedIds = {for (final entry in data.audit) entry.id};
+    data.audit.insertAll(
+      0,
+      history.where((entry) => !seedIds.contains(entry.id)),
+    );
+    _audit(
+      actor: _userById(adminId),
+      action: 'Restaurar demonstração',
+      entity: 'sistema',
+      entityId: 'demo',
+    );
     await store.save(data.encode());
   }
 
@@ -515,6 +546,15 @@ class LocalBackend {
     for (final picked in documents) {
       _storeDocument(ownerId: student.id, picked: picked, now: now);
     }
+    _log(
+      student,
+      'Solicitar cadastro',
+      'usuario',
+      student.id,
+      privacyConsent
+          ? 'Termo de uso aceito (versão $privacyTermsVersion).'
+          : null,
+    );
     _persist();
     return student;
   }
@@ -628,6 +668,7 @@ class LocalBackend {
         updatedAtUtc: now,
       ),
     );
+    _log(_userById(studentId), 'Reenviar cadastro', 'usuario', studentId);
     _persist();
   }
 
@@ -653,6 +694,7 @@ class LocalBackend {
         updatedAtUtc: clock.nowUtc(),
       ),
     );
+    _log(user, 'Atualizar contato', 'usuario', user.id);
     _persist();
   }
 
@@ -668,6 +710,7 @@ class LocalBackend {
         updatedAtUtc: clock.nowUtc(),
       ),
     );
+    _log(user, 'Pedir exclusão dos dados', 'usuario', user.id);
     _persist();
   }
 
@@ -693,13 +736,63 @@ class LocalBackend {
     required String userId,
   }) {
     final admin = requireAdmin(adminId);
-    final user = _userById(userId);
-    if (user.id == admin.id) {
+    if (userId == admin.id) {
       throw const AppException(
         'A administração não pode excluir o próprio cadastro por aqui.',
         code: 'forbidden',
       );
     }
+    final anonymous = _anonymize(
+      _userById(userId),
+      reviewer: admin,
+      reason: 'Dados pessoais excluídos a pedido do titular.',
+    );
+    _audit(
+      actor: admin,
+      action: 'Excluir dados pessoais',
+      entity: 'usuario',
+      entityId: userId,
+      details: 'Pedido do titular atendido (LGPD). Histórico mantido anônimo.',
+    );
+    _persist();
+    return anonymous;
+  }
+
+  /// O próprio estudante exclui a conta e os dados pessoais, o que também
+  /// revoga o consentimento (LGPD, art. 8º, § 5º, e art. 18, VI e IX).
+  UserAccount deleteOwnAccount(String userId) {
+    final user = _userById(userId);
+    if (user.role != UserRole.student) {
+      throw const AppException(
+        'Motoristas e administração pedem a exclusão à equipe do projeto.',
+        code: 'forbidden',
+      );
+    }
+    // Registrado antes de anonimizar, enquanto a conta ainda tem acesso.
+    _log(
+      user,
+      'Excluir a própria conta',
+      'usuario',
+      user.id,
+      'Consentimento revogado; dados pessoais apagados pelo titular.',
+    );
+    final anonymous = _anonymize(
+      user,
+      reviewer: user,
+      reason: 'Conta excluída pelo titular.',
+    );
+    _persist();
+    return anonymous;
+  }
+
+  /// Apaga nome, e-mail, telefone, consentimento, comprovantes e o vínculo
+  /// com a conta de acesso. Confirmações e presenças continuam, ligadas ao
+  /// cadastro anônimo.
+  UserAccount _anonymize(
+    UserAccount user, {
+    required UserAccount reviewer,
+    required String reason,
+  }) {
     if (user.anonymizedAtUtc != null) {
       throw const AppException(
         'Os dados deste cadastro já foram excluídos.',
@@ -718,8 +811,8 @@ class LocalBackend {
       status: AccountStatus.rejected,
       collegeId: user.collegeId,
       driverId: user.driverId,
-      rejectionReason: 'Dados pessoais excluídos a pedido do titular.',
-      reviewedBy: admin.id,
+      rejectionReason: reason,
+      reviewedBy: reviewer.id,
       reviewedAtUtc: now,
       createdAtUtc: user.createdAtUtc,
       updatedAtUtc: now,
@@ -746,14 +839,6 @@ class LocalBackend {
         );
       }
     }
-    _audit(
-      actor: admin,
-      action: 'Excluir dados pessoais',
-      entity: 'usuario',
-      entityId: user.id,
-      details: 'Pedido do titular atendido (LGPD). Histórico mantido anônimo.',
-    );
-    _persist();
     return anonymous;
   }
 
@@ -1041,6 +1126,13 @@ class LocalBackend {
         cancelledAtUtc: null,
       );
       _replaceConfirmation(updated);
+      _log(
+        student,
+        'Confirmar trecho',
+        'viagem',
+        trip.id,
+        '${trip.direction.label} ${formatServiceDate(trip.serviceDate)} ${trip.departureTime}',
+      );
       _persist();
       return updated;
     }
@@ -1053,6 +1145,13 @@ class LocalBackend {
       updatedAtUtc: now,
     );
     data.confirmations.add(confirmation);
+    _log(
+      student,
+      'Confirmar trecho',
+      'viagem',
+      trip.id,
+      '${trip.direction.label} ${formatServiceDate(trip.serviceDate)} ${trip.departureTime}',
+    );
     _persist();
     return confirmation;
   }
@@ -1061,7 +1160,7 @@ class LocalBackend {
     required String studentId,
     required String tripId,
   }) {
-    requireApprovedStudent(studentId);
+    final student = requireApprovedStudent(studentId);
     final trip = _trip(tripId);
     _requireScheduled(trip, rollCall: false);
     _requireBoardingNotStarted(trip);
@@ -1082,6 +1181,13 @@ class LocalBackend {
       cancelledAtUtc: now,
     );
     _replaceConfirmation(updated);
+    _log(
+      student,
+      'Cancelar trecho',
+      'viagem',
+      trip.id,
+      '${trip.direction.label} ${formatServiceDate(trip.serviceDate)} ${trip.departureTime}',
+    );
     _persist();
     return updated;
   }
@@ -1316,6 +1422,13 @@ class LocalBackend {
       updatedBy: driverUserId,
       note: 'Embarcou sem confirmação.',
     );
+    _log(
+      _userById(driverUserId),
+      'Incluir embarque sem confirmação',
+      'presenca',
+      tripId,
+      student.name,
+    );
     _persist();
   }
 
@@ -1339,6 +1452,13 @@ class LocalBackend {
     data.confirmations.remove(existing);
     data.attendances.removeWhere(
       (item) => item.tripId == tripId && item.studentId == studentId,
+    );
+    _log(
+      _userById(driverUserId),
+      'Remover embarque sem confirmação',
+      'presenca',
+      tripId,
+      _userById(studentId).name,
     );
     _persist();
   }
@@ -1411,6 +1531,13 @@ class LocalBackend {
     } else {
       _replaceRollCall(rollCall);
     }
+    _log(
+      _userById(driverUserId),
+      'Abrir chamada',
+      'viagem',
+      trip.id,
+      '${trip.direction.label} ${formatServiceDate(trip.serviceDate)} ${trip.departureTime}',
+    );
     _persist();
     return rollCall;
   }
@@ -1458,6 +1585,13 @@ class LocalBackend {
       updatedBy: driverUserId,
       note: null,
     );
+    _log(
+      _userById(driverUserId),
+      'Registrar ${status.label.toLowerCase()}',
+      'presenca',
+      tripId,
+      _userById(studentId).name,
+    );
     _persist();
   }
 
@@ -1499,6 +1633,13 @@ class LocalBackend {
     // Chamada encerrada = ônibus partiu: a viagem fica concluída.
     data.trips[data.trips.indexOf(trip)] = trip.copyWith(
       status: TripStatus.completed,
+    );
+    _log(
+      _userById(driverUserId),
+      'Encerrar chamada',
+      'viagem',
+      trip.id,
+      '${trip.direction.label} ${formatServiceDate(trip.serviceDate)} ${trip.departureTime}',
     );
     _persist();
   }
@@ -2648,6 +2789,35 @@ class LocalBackend {
         note: note,
       );
     }
+  }
+
+  /// Registro de atividade de qualquer perfil (estudante e motorista
+  /// também). Mesmo formato da auditoria administrativa.
+  void _log(
+    UserAccount actor,
+    String action,
+    String entity,
+    String entityId, [
+    String? details,
+  ]) => _audit(
+    actor: actor,
+    action: action,
+    entity: entity,
+    entityId: entityId,
+    details: details,
+  );
+
+  /// Entrada e saída do app, registradas para a auditoria.
+  void recordSession(String userId, {required bool signIn}) {
+    final user = _userById(userId);
+    _log(
+      user,
+      signIn ? 'Entrar no app' : 'Sair do app',
+      'sessao',
+      user.id,
+      user.role.label,
+    );
+    _persist();
   }
 
   void _audit({

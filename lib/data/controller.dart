@@ -86,6 +86,7 @@ class AppController extends ChangeNotifier {
       }
     }
     _sessionUserId = user.id;
+    backend.recordSession(user.id, signIn: true);
     _revision++;
     notifyListeners();
   }
@@ -120,6 +121,15 @@ class AppController extends ChangeNotifier {
   }
 
   Future<void> signOut() async {
+    final leaving = _sessionUserId;
+    if (leaving != null) {
+      try {
+        backend.recordSession(leaving, signIn: false);
+        await backend.flush();
+      } on Object {
+        // Sair nunca falha por causa do registro.
+      }
+    }
     _sessionUserId = null;
     _revision++;
     notifyListeners();
@@ -255,6 +265,25 @@ class AppController extends ChangeNotifier {
   }
 
   Future<void> sendPasswordReset(String email) => auth.sendPasswordReset(email);
+
+  /// O estudante exclui a própria conta (revoga o consentimento): confirma a
+  /// senha, apaga os dados pessoais e, por último, a conta de acesso.
+  Future<void> deleteOwnAccount(String password) async {
+    final user = currentUser;
+    if (user == null) {
+      throw const AppException('Sessão encerrada.', code: 'unauthenticated');
+    }
+    await auth.verifyPassword(user.email, password);
+    mutate(() => backend.deleteOwnAccount(user.id));
+    // Só remove a conta de acesso depois de os dados saírem do servidor.
+    await backend.flush(throwOnError: true);
+    await auth.deleteCurrentAccount();
+    _sessionUserId = null;
+    _revision++;
+    notifyListeners();
+    await auth.signOut();
+    if (!auth.isLocal) await backend.reloadFromStore();
+  }
 
   /// Pedido do titular para excluir os próprios dados (LGPD).
   void requestDataDeletion() {

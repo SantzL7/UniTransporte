@@ -15,11 +15,13 @@ import {
 import {
   collection,
   deleteDoc,
+  deleteField,
   doc,
   getDoc,
   getDocs,
   increment,
   query,
+  serverTimestamp,
   setDoc,
   updateDoc,
   where,
@@ -327,6 +329,77 @@ describe('LGPD e primeiro acesso', () => {
     const db = as(people.joao);
     await assertFails(getDoc(doc(db, 'users/user-joao')));
     await assertFails(getDocs(query(collection(db, 'trips'), where('collegeId', '==', 'serra'))));
+  });
+});
+
+describe('registro de atividades', () => {
+  const entry = (id, actorId, atUtc = new Date().toISOString()) => ({
+    id, actorId, actorName: actorId, action: 'Confirmar trecho',
+    entity: 'viagem', entityId: 't-aurora', atUtc, details: null,
+    _updatedAt: serverTimestamp(),
+  });
+
+  test('cada pessoa registra só as próprias ações, com a hora do servidor', async () => {
+    const db = as(people.maria);
+    await assertSucceeds(setDoc(doc(db, 'audit/m1'), entry('m1', 'user-maria')));
+    await assertFails(setDoc(doc(db, 'audit/m2'), entry('m2', 'user-joao')));
+    const old = new Date(Date.now() - 3600 * 1000).toISOString();
+    await assertFails(setDoc(doc(db, 'audit/m3'), entry('m3', 'user-maria', old)));
+    await assertFails(setDoc(doc(db, 'audit/m4'),
+      { ...entry('m4', 'user-maria'), _updatedAt: past }));
+  });
+
+  test('só a administração lê, e ninguém altera nem apaga', async () => {
+    await assertFails(getDoc(doc(as(people.maria), 'audit/a1')));
+    await assertFails(getDocs(collection(as(people.carlos), 'audit')));
+    const admin = as(people.admin);
+    await assertSucceeds(getDoc(doc(admin, 'audit/a1')));
+    await assertFails(updateDoc(doc(admin, 'audit/a1'), { action: 'outra' }));
+    await assertFails(deleteDoc(doc(admin, 'audit/a1')));
+  });
+});
+
+describe('exclusão da própria conta (estudante)', () => {
+  const anonymous = (p) => ({
+    ...userDoc(p), name: 'Titular excluído',
+    email: `excluido-${p.id}@removido.invalid`, phone: '', status: 'rejected',
+    authUid: null, privacyConsentAtUtc: null, anonymizedAtUtc: new Date().toISOString(),
+  });
+
+  test('campos apagados (vínculo e consentimento) também valem', async () => {
+    const db = as(people.maria);
+    const { authUid, privacyConsentAtUtc, ...rest } = anonymous(people.maria);
+    const batch = writeBatch(db);
+    batch.delete(doc(db, 'accounts/uid-maria'));
+    batch.set(doc(db, 'users/user-maria'),
+      { ...rest, authUid: deleteField(), privacyConsentAtUtc: deleteField() },
+      { merge: true });
+    await assertSucceeds(batch.commit());
+  });
+
+  test('o estudante anonimiza o próprio cadastro e remove o próprio acesso', async () => {
+    const db = as(people.maria);
+    const batch = writeBatch(db);
+    batch.delete(doc(db, 'accounts/uid-maria'));
+    batch.set(doc(db, 'users/user-maria'), anonymous(people.maria));
+    batch.set(doc(db, 'publicProfiles/user-maria'),
+      { ...profileOf(people.maria), name: 'Titular excluído', status: 'rejected' });
+    await assertSucceeds(batch.commit());
+  });
+
+  test('não usa a "exclusão" para mudar o perfil nem para mexer em outra pessoa', async () => {
+    const db = as(people.maria);
+    await assertFails(setDoc(doc(db, 'users/user-maria'),
+      { ...anonymous(people.maria), role: 'admin' }));
+    await assertFails(setDoc(doc(db, 'users/user-maria'),
+      { ...anonymous(people.maria), email: 'outro@exemplo.com' }));
+    await assertFails(setDoc(doc(db, 'users/user-joao'), anonymous(people.joao)));
+    await assertFails(deleteDoc(doc(db, 'accounts/uid-joao')));
+  });
+
+  test('motorista não usa a exclusão de estudante', async () => {
+    const db = as(people.carlos);
+    await assertFails(setDoc(doc(db, 'users/user-carlos'), anonymous(people.carlos)));
   });
 });
 

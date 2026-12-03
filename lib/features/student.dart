@@ -531,18 +531,21 @@ class StudentTripCard extends ConsumerWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Row(
+              // Wrap: com texto ampliado, os selos descem para a linha de
+              // baixo em vez de estourar a largura.
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                alignment: WrapAlignment.spaceBetween,
+                crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
                   DirectionBadge(direction: trip.direction),
-                  if (trip.status == TripStatus.cancelled) ...[
-                    const SizedBox(width: 6),
+                  if (trip.status == TripStatus.cancelled)
                     const StatusChip(
                       label: 'Cancelada',
                       icon: Icons.block,
                       tone: StatusTone.danger,
                     ),
-                  ],
-                  const Spacer(),
                   if (confirmation?.status == ConfirmationStatus.confirmed)
                     const StatusChip(
                       label: 'Confirmado',
@@ -693,16 +696,34 @@ class _StudentTripActions extends ConsumerWidget {
     }
 
     if (isConfirmed) {
-      return Row(
+      return Wrap(
+        alignment: WrapAlignment.spaceBetween,
+        crossAxisAlignment: WrapCrossAlignment.center,
         children: [
-          const Icon(Icons.check_circle, size: 18, color: successColor),
-          const SizedBox(width: 6),
-          Expanded(
-            child: Text(
-              'Você confirmou esta ${trip.direction.label.toLowerCase()}.',
-              style: Theme.of(context).textTheme.bodySmall
-                  ?.copyWith(fontWeight: FontWeight.w600),
+          // Ícone embutido no texto: quebra a linha com texto ampliado.
+          Text.rich(
+            TextSpan(
+              children: [
+                const WidgetSpan(
+                  alignment: PlaceholderAlignment.middle,
+                  child: Padding(
+                    padding: EdgeInsets.only(right: 6),
+                    child: Icon(
+                      Icons.check_circle,
+                      size: 18,
+                      color: successColor,
+                    ),
+                  ),
+                ),
+                TextSpan(
+                  text:
+                      'Você confirmou esta '
+                      '${trip.direction.label.toLowerCase()}.',
+                ),
+              ],
             ),
+            style: Theme.of(context).textTheme.bodySmall
+                ?.copyWith(fontWeight: FontWeight.w600),
           ),
           TextButton(
             onPressed: cancel,

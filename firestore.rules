@@ -112,7 +112,8 @@ service cloud.firestore {
         && unchanged(['userId', 'role', 'driverId'])
         && ownStatusChange()
       );
-      allow delete: if isAdmin();
+      // A administração remove o acesso; o titular, ao excluir a própria conta.
+      allow delete: if isAdmin() || (signedIn() && request.auth.uid == uid);
     }
 
     // Status: igual, ou reenvio (pendente/rejeitado -> pendente). A
@@ -140,7 +141,7 @@ service cloud.firestore {
         && request.resource.data.privacyConsentAtUtc is string
         && getAfter(/databases/$(database)/documents/accounts/$(request.auth.uid)).data.userId == userId
       );
-      allow update: if staff() || (
+      allow update: if staff() || selfAnonymized(userId) || (
         isOwnUser(userId)
         && unchanged(['id', 'authUid', 'email', 'role', 'driverId',
                       'privacyConsentAtUtc', 'createdAtUtc'])
@@ -154,6 +155,22 @@ service cloud.firestore {
       allow delete: if isAdmin();
     }
 
+    // O estudante exclui a própria conta: o cadastro só pode virar anônimo,
+    // sem e-mail, telefone, consentimento nem vínculo com a conta de acesso.
+    function selfAnonymized(userId) {
+      let d = request.resource.data;
+      return isOwnUser(userId)
+        && me().role == 'student'
+        && unchanged(['id', 'role', 'createdAtUtc'])
+        && d.name == 'Titular excluído'
+        && d.email == 'excluido-' + userId + '@removido.invalid'
+        && d.phone == ''
+        && d.status == 'rejected'
+        && d.get('authUid', null) == null
+        && d.get('privacyConsentAtUtc', null) == null
+        && d.anonymizedAtUtc is string;
+    }
+
     // Perfil mínimo (nome, perfil, status, faculdade). Motorista lê todos
     // (nomes dos passageiros); estudante lê só a equipe e o próprio.
     match /publicProfiles/{userId} {
@@ -163,7 +180,8 @@ service cloud.firestore {
       );
       allow write: if staff() || (
         signedIn()
-        && getAfter(/databases/$(database)/documents/users/$(userId)).data.authUid == request.auth.uid
+        && (getAfter(/databases/$(database)/documents/users/$(userId)).data.authUid == request.auth.uid
+            || isOwnUser(userId))
         && request.resource.data.role == getAfter(/databases/$(database)/documents/users/$(userId)).data.role
         && request.resource.data.status == getAfter(/databases/$(database)/documents/users/$(userId)).data.status
         && request.resource.data.collegeId == getAfter(/databases/$(database)/documents/users/$(userId)).data.collegeId
@@ -198,9 +216,25 @@ service cloud.firestore {
       allow write: if staff();
     }
 
-    // Auditoria: só a administração.
+    // Registro de atividades: só a administração lê. Cada pessoa registra só
+    // as próprias ações, com a hora conferida pelo servidor (_updatedAt é a
+    // hora do servidor, e atUtc precisa estar a até 5 minutos dela). Nenhum
+    // registro pode ser alterado ou apagado, nem pela administração.
     match /audit/{id} {
-      allow read, write: if staff();
+      allow read: if isAdmin();
+      allow create: if request.resource.data.id == id
+        && request.resource.data._updatedAt == request.time
+        && timestamp.value(request.resource.data.atUtc)
+             > request.time - duration.value(5, 'm')
+        && timestamp.value(request.resource.data.atUtc)
+             < request.time + duration.value(5, 'm')
+        && (staff()
+            || (hasAccount()
+                && request.resource.data.actorId == me().userId)
+            || (signedIn()
+                && getAfter(/databases/$(database)/documents/accounts/$(request.auth.uid)).data.userId
+                   == request.resource.data.actorId));
+      allow update, delete: if false;
     }
 
     // Comprovantes (metadados): titular e administração.
@@ -212,7 +246,8 @@ service cloud.firestore {
         && getAfter(/databases/$(database)/documents/users/$(request.resource.data.ownerId)).data.authUid
            == request.auth.uid
       );
-      allow delete: if isAdmin();
+      allow delete: if isAdmin()
+        || (hasAccount() && resource.data.ownerId == me().userId);
     }
 
     // ------------------------------------------------------------- viagens

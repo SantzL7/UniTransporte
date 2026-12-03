@@ -8,8 +8,18 @@ import 'package:unitransporte/data/controller.dart';
 import 'package:unitransporte/data/models.dart';
 import 'package:unitransporte/data/seed.dart';
 import 'package:unitransporte/data/store.dart';
+import 'package:unitransporte/features/student.dart';
 
 final _seedAt = DateTime.utc(2026, 12, 1, 10);
+
+/// Localiza um widget dentro do cartão de uma viagem específica. Evita
+/// depender da ordem/scroll da lista, que tem viagens de hoje e de amanhã.
+Finder _inTrip(String tripId, Finder matching) => find.descendant(
+  of: find.byWidgetPredicate(
+    (widget) => widget is StudentTripCard && widget.trip.id == tripId,
+  ),
+  matching: matching,
+);
 
 /// Monta o app com o seed de [_seedAt]. [later] avança o relógio do backend
 /// em relação ao seed, para simular prazos encerrados.
@@ -115,9 +125,18 @@ void main() {
       );
       expect(_confirmed(backend, _auroraIda), isFalse);
       expect(_confirmed(backend, _auroraVolta), isTrue);
-      expect(find.text('Você confirmou esta volta.'), findsWidgets);
+      final voltaConfirmada = _inTrip(
+        _auroraVolta,
+        find.textContaining('Você confirmou esta volta.', findRichText: true),
+      );
+      await tester.scrollUntilVisible(voltaConfirmada, 300);
+      await tester.pumpAndSettle();
+      expect(voltaConfirmada, findsOneWidget);
 
-      await _tap(tester, find.text('Confirmar ida').first);
+      final confirmarIda = _inTrip(_auroraIda, find.text('Confirmar ida'));
+      await tester.scrollUntilVisible(confirmarIda, -300);
+      await tester.pumpAndSettle();
+      await _tap(tester, confirmarIda);
       expect(find.text('Ida confirmada.'), findsOneWidget);
       expect(_confirmed(backend, _auroraIda), isTrue);
     });
@@ -127,7 +146,10 @@ void main() {
       await _signIn(tester, 'maria@unitransporte.demo', 'estudante123');
       await _goTo(tester, 'Viagens');
 
-      await _tap(tester, find.text('Cancelar volta').first);
+      final cancelarVolta = _inTrip(_auroraVolta, find.text('Cancelar volta'));
+      await tester.scrollUntilVisible(cancelarVolta, 300);
+      await tester.pumpAndSettle();
+      await _tap(tester, cancelarVolta);
       await _tap(tester, find.text('Voltar'));
       expect(_confirmed(backend, _auroraVolta), isTrue);
     });
@@ -337,7 +359,7 @@ void main() {
       expect(tester.widget<FilledButton>(submit).onPressed, isNotNull);
     });
 
-    testWidgets('estudante pede exclusão e a administração conclui', (
+    testWidgets('estudante exclui a própria conta, com a senha', (
       tester,
     ) async {
       final backend = await _pumpApp(tester);
@@ -345,16 +367,96 @@ void main() {
       await _goTo(tester, 'Perfil');
       // O botão fica no fim do Perfil, fora da área visível da lista.
       await tester.ensureVisible(
-        find.text('Pedir exclusão dos meus dados', skipOffstage: false),
+        find.text('Excluir minha conta e meus dados', skipOffstage: false),
       );
       await tester.pumpAndSettle();
-      await _tap(tester, find.text('Pedir exclusão dos meus dados'));
-      await _tap(tester, find.text('Pedir exclusão'));
-      expect(find.textContaining('Pedido enviado em'), findsOneWidget);
+      await _tap(tester, find.text('Excluir minha conta e meus dados'));
+      await tester.enterText(
+        find.widgetWithText(TextField, 'Sua senha, para confirmar'),
+        'estudante123',
+      );
+      await _tap(tester, find.text('Excluir conta'));
 
-      expect(backend.deletionRequests(_admin).single.id, _maria);
-      backend.completeDataDeletion(adminId: _admin, userId: _maria);
-      expect(_account(backend, _maria).name, 'Titular excluído');
+      // Sessão encerrada, dados anônimos e acesso removido.
+      expect(find.byIcon(Icons.login), findsOneWidget);
+      final maria = _account(backend, _maria);
+      expect(maria.name, 'Titular excluído');
+      expect(maria.anonymizedAtUtc, isNotNull);
+      expect(
+        () => backend.authenticate('maria@unitransporte.demo', 'estudante123'),
+        throwsA(isA<AppException>()),
+      );
+    });
+
+    testWidgets('senha errada não exclui a conta', (tester) async {
+      final backend = await _pumpApp(tester);
+      await _signIn(tester, 'maria@unitransporte.demo', 'estudante123');
+      await _goTo(tester, 'Perfil');
+      await tester.ensureVisible(
+        find.text('Excluir minha conta e meus dados', skipOffstage: false),
+      );
+      await tester.pumpAndSettle();
+      await _tap(tester, find.text('Excluir minha conta e meus dados'));
+      await tester.enterText(
+        find.widgetWithText(TextField, 'Sua senha, para confirmar'),
+        'errada',
+      );
+      await _tap(tester, find.text('Excluir conta'));
+      expect(_account(backend, _maria).anonymizedAtUtc, isNull);
+    });
+  });
+
+  group('Acessibilidade (diretrizes do Flutter)', () {
+    Future<void> checkGuidelines(WidgetTester tester) async {
+      await expectLater(tester, meetsGuideline(androidTapTargetGuideline));
+      await expectLater(tester, meetsGuideline(labeledTapTargetGuideline));
+      await expectLater(tester, meetsGuideline(textContrastGuideline));
+    }
+
+    testWidgets('tela de entrada', (tester) async {
+      final handle = tester.ensureSemantics();
+      await _pumpApp(tester);
+      await checkGuidelines(tester);
+      handle.dispose();
+    });
+
+    testWidgets('início do estudante', (tester) async {
+      final handle = tester.ensureSemantics();
+      await _pumpApp(tester);
+      await _signIn(tester, 'maria@unitransporte.demo', 'estudante123');
+      await checkGuidelines(tester);
+      handle.dispose();
+    });
+
+    testWidgets('chamada do motorista', (tester) async {
+      final handle = tester.ensureSemantics();
+      await _pumpApp(tester);
+      await _signIn(tester, 'motorista@unitransporte.demo', 'motorista123');
+      await _goTo(tester, 'Viagens');
+      await _tap(tester, find.text('Conferir volta').first);
+      await _tap(tester, find.text('Abrir chamada'));
+      await _tap(tester, find.text('Abrir chamada'));
+      await checkGuidelines(tester);
+      handle.dispose();
+    });
+
+    testWidgets('painel da administração', (tester) async {
+      final handle = tester.ensureSemantics();
+      await _pumpApp(tester);
+      await _signIn(tester, 'admin@unitransporte.demo', 'admin123');
+      await checkGuidelines(tester);
+      handle.dispose();
+    });
+
+    testWidgets('texto ampliado (200%) sem estourar o layout', (tester) async {
+      tester.platformDispatcher.textScaleFactorTestValue = 2.0;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      await _pumpApp(tester);
+      expect(tester.takeException(), isNull);
+      await _signIn(tester, 'maria@unitransporte.demo', 'estudante123');
+      expect(tester.takeException(), isNull);
+      await _goTo(tester, 'Perfil');
+      expect(tester.takeException(), isNull);
     });
   });
 }

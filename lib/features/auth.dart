@@ -10,6 +10,7 @@ import '../data/controller.dart';
 import '../data/models.dart';
 import '../data/seed.dart';
 import '../data/store.dart';
+import 'help.dart';
 import 'widgets.dart';
 
 class LoginScreen extends ConsumerStatefulWidget {
@@ -217,12 +218,23 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                               icon: const Icon(Icons.login),
                               label: const Text('Entrar'),
                             ),
-                            Align(
-                              alignment: Alignment.centerRight,
-                              child: TextButton(
-                                onPressed: _forgotPassword,
-                                child: const Text('Esqueci minha senha'),
-                              ),
+                            Wrap(
+                              alignment: WrapAlignment.spaceBetween,
+                              children: [
+                                TextButton.icon(
+                                  onPressed: () => Navigator.of(context).push(
+                                    MaterialPageRoute<void>(
+                                      builder: (_) => const HelpScreen(),
+                                    ),
+                                  ),
+                                  icon: const Icon(Icons.help_outline),
+                                  label: const Text('Como funciona'),
+                                ),
+                                TextButton(
+                                  onPressed: _forgotPassword,
+                                  child: const Text('Esqueci minha senha'),
+                                ),
+                              ],
                             ),
                             OutlinedButton.icon(
                               onPressed: () => context.push('/cadastro'),

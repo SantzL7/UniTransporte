@@ -13,6 +13,7 @@ import 'features/admin_management.dart';
 import 'features/auth.dart';
 import 'features/common.dart';
 import 'features/driver.dart';
+import 'features/help.dart';
 import 'features/student.dart';
 import 'features/widgets.dart';
 
@@ -119,11 +120,21 @@ class _AppShellState extends State<AppShell> {
           children: [
             const AppLogo(size: 30),
             const SizedBox(width: 10),
-            const Text('UniTransporte'),
-            const Spacer(),
+            const Flexible(
+              child: Text('UniTransporte', overflow: TextOverflow.ellipsis),
+            ),
           ],
         ),
         actions: [
+          IconButton(
+            tooltip: 'Como usar',
+            icon: const Icon(Icons.help_outline),
+            onPressed: () => Navigator.of(context).push(
+              MaterialPageRoute<void>(
+                builder: (_) => HelpScreen(role: widget.user.role),
+              ),
+            ),
+          ),
           Padding(
             padding: const EdgeInsets.only(right: 12),
             child: Tooltip(

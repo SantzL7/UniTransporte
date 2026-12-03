@@ -31,6 +31,12 @@ abstract class AuthGateway {
   /// Envia o link de redefinição de senha para o e-mail.
   Future<void> sendPasswordReset(String email);
 
+  /// Confirma a senha da conta logada (antes de uma ação irreversível).
+  Future<void> verifyPassword(String email, String password);
+
+  /// Exclui a conta logada no provedor de identidade.
+  Future<void> deleteCurrentAccount();
+
   /// E-mail da sessão salva pelo provedor (o app reabre já logado).
   String? get restoredEmail;
 
@@ -82,6 +88,13 @@ class LocalAuthGateway implements AuthGateway {
       code: 'unavailable',
     );
   }
+
+  @override
+  Future<void> verifyPassword(String email, String password) async =>
+      backend.authenticate(email, password);
+
+  @override
+  Future<void> deleteCurrentAccount() async {}
 
   @override
   String? get restoredEmail => null;

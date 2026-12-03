@@ -378,6 +378,14 @@ class FirestoreStore extends LocalStore {
           _updatedField: FieldValue.serverTimestamp(),
         };
         if (name == 'trips') payload.remove('serverConfirmed');
+        // Gravação com merge: um campo que deixou de existir no modelo (o
+        // vínculo de acesso ou o consentimento, ao excluir os dados) precisa
+        // ser apagado explicitamente, senão o valor antigo continuaria lá.
+        if (previous != null) {
+          for (final key in previous.keys) {
+            if (!item.containsKey(key)) payload[key] = FieldValue.delete();
+          }
+        }
         final ref = _db.collection(name).doc(id);
         writes.add((batch) => batch.set(ref, payload, SetOptions(merge: true)));
 
@@ -522,7 +530,12 @@ class FirestoreStore extends LocalStore {
 
   @override
   Future<void> clear() async {
-    for (final name in [...collections, 'publicProfiles', 'accounts']) {
+    // A auditoria nunca é apagada (as regras também impedem).
+    for (final name in [
+      ...collections.where((name) => name != 'audit'),
+      'publicProfiles',
+      'accounts',
+    ]) {
       final snapshot = await _db.collection(name).get();
       for (var start = 0; start < snapshot.docs.length; start += 450) {
         final batch = _db.batch();
@@ -634,6 +647,10 @@ class FirestoreStore extends LocalStore {
         if (name == 'trips') {
           clean['serverConfirmed'] = (doc[_counterField] as num?)?.toInt() ?? 0;
         }
+        final serverTime = doc[_updatedField];
+        if (name == 'audit' && serverTime is Timestamp) {
+          clean['serverAtUtc'] = serverTime.toDate().toUtc().toIso8601String();
+        }
         return clean;
       }).toList();
     }
@@ -687,7 +704,7 @@ class FirestoreStore extends LocalStore {
       final keys =
           value.keys
               .map((key) => key.toString())
-              .where((key) => key != 'serverConfirmed')
+              .where((key) => key != 'serverConfirmed' && key != 'serverAtUtc')
               .toList()
             ..sort();
       return {for (final key in keys) key: _sorted(value[key])};

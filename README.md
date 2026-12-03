@@ -12,7 +12,7 @@ Há três perfis, cada um com sua navegação:
 
 | Camada | Local |
 | --- | --- |
-| Telas por perfil | `lib/features/` (`auth`, `student`, `driver`, `admin`, `admin_management`, `common`, `widgets`) |
+| Telas por perfil | `lib/features/` (`auth`, `student`, `driver`, `admin`, `admin_management`, `common`, `widgets`, `help`) |
 | Estado e sessão | `lib/data/controller.dart` (Riverpod `AppController`) |
 | Regras de negócio e permissões | `lib/data/backend.dart` (`LocalBackend`) |
 | Firebase (Auth, Firestore em tempo real, Storage) | `lib/data/firebase/`, `firebase.json`, `firestore.rules`, `storage.rules` |
@@ -21,6 +21,9 @@ Há três perfis, cada um com sua navegação:
 | Persistência e relógio | `lib/data/store.dart` (`SharedPreferences`, `Clock`) |
 | Dados fictícios | `lib/data/seed.dart` |
 | Contrato (entidades, estados, operações, erros) | [`docs/CONTRATO.md`](docs/CONTRATO.md) |
+| Arquitetura (camadas, classes, estados e modelo de dados) | [`docs/ARQUITETURA.md`](docs/ARQUITETURA.md) |
+| Checklist de segurança com evidências | [`docs/SEGURANCA.md`](docs/SEGURANCA.md) |
+| Checklist de requisitos e pendências | [`docs/CHECKLIST.md`](docs/CHECKLIST.md) |
 
 O app roda de dois jeitos, escolhidos na compilação:
 
@@ -29,7 +32,9 @@ O app roda de dois jeitos, escolhidos na compilação:
 | **Firebase** (`--dart-define=BACKEND=firebase`) | Firebase Auth | Cloud Firestore, sincronizado em tempo real entre aparelhos | Cloud Storage | apresentação com vários aparelhos |
 | **Local** (padrão) | senha com salt e hash no app | `SharedPreferences` | pasta privada do app | testes automatizados e uso offline |
 
-Nos dois modos, as regras de negócio ficam no `LocalBackend`, fora da interface, e as telas são as mesmas. No modo Firebase, cada entidade vira um documento na coleção de mesmo nome (`users`, `trips`, `confirmations`, `attendances`, `rollCalls`, `audit`...). As senhas ficam só no Firebase Auth, nunca no Firestore. A [`docs/CONTRATO.md`](docs/CONTRATO.md) descreve as operações e o caminho para levar as regras para Cloud Functions.
+Nos dois modos, as regras de negócio ficam no `LocalBackend`, fora da interface, e as telas são as mesmas. No modo Firebase, cada entidade vira um documento na coleção de mesmo nome (`users`, `trips`, `confirmations`, `attendances`, `rollCalls`, `audit`...). As senhas ficam só no Firebase Auth, nunca no Firestore. A [`docs/CONTRATO.md`](docs/CONTRATO.md) descreve as operações e o caminho para levar as regras para Cloud Functions. A [`docs/ARQUITETURA.md`](docs/ARQUITETURA.md) traz os diagramas Mermaid de camadas, classes, estados e modelo de dados.
+
+Dentro do app, o ícone **?** no topo das telas abre o guia **Como usar**, com passos diferentes para estudante, motorista e administração, além das dúvidas frequentes. No login, o mesmo guia abre por **Como funciona**.
 
 ## Pré-requisitos (Windows / VS Code)
 
@@ -96,7 +101,7 @@ flutter build apk --debug --dart-define=BACKEND=firebase --dart-define=DEMO_MODE
 
 **Sessão:** no Android, o Firebase Auth mantém o login ao fechar e reabrir o app. No navegador, a sessão fica só em memória e recarregar a página pede login de novo. Uma sessão salva seria restaurada antes da conexão com o emulador e desviaria o login para o servidor real.
 
-**Regras de segurança** ([`firestore.rules`](firestore.rules), [`storage.rules`](storage.rules)): sem login, só o catálogo público (`public/catalogo`) pode ser lido. Ele traz as faculdades ativas, para o cadastro, e as contas fictícias, sem telefone, para o login da demonstração. Cadastros, viagens, confirmações, chamadas e auditoria exigem conta com e-mail e senha, para ler e para gravar. Ao sair, o app descarta da memória os dados que não são públicos. Os comprovantes no Storage nunca são públicos e têm limite de 2 MB.
+**Regras de segurança** ([`firestore.rules`](firestore.rules), [`storage.rules`](storage.rules)): sem login, só o catálogo público (`public/catalogo`) pode ser lido. Ele traz as faculdades ativas, para o cadastro, e as contas fictícias, sem telefone, para o login da demonstração. Cadastros, viagens, confirmações, chamadas e o registro de atividades exigem conta com e-mail e senha, para ler e para gravar. Ao sair, o app descarta da memória os dados que não são públicos. Os comprovantes no Storage nunca são públicos e têm limite de 2 MB. O checklist completo, com evidências e riscos residuais, está em [`docs/SEGURANCA.md`](docs/SEGURANCA.md).
 
 ## Piloto com alunos reais (Firebase na nuvem)
 
@@ -118,7 +123,8 @@ As regras ([`firestore.rules`](firestore.rules)) restringem a leitura no própri
 - `publicProfiles/{id}` tem só nome, perfil, status e faculdade.
 - A confirmação é conferida pelo servidor: faculdade, viagem programada, **prazo pela hora do servidor** e **lotação**, com o total em `trips/{id}._confirmed` mudando de 1 em 1, no mesmo lote da confirmação.
 - O cadastro exige o aceite do **termo de uso e privacidade**, com data registrada. O termo identifica o controlador (`PRIVACY_CONTROLLER`, padrão: equipe do projeto acadêmico UniTransporte) e o contato do encarregado (`PRIVACY_CONTACT`, na configuração do piloto).
-- No Perfil, a pessoa relê o termo e pede a **exclusão dos dados**. A administração vê o pedido no painel e usa **Concluir exclusão**: o cadastro fica anônimo, os comprovantes e o acesso são removidos e o histórico de viagens continua sem identificar a pessoa. Depois, exclua a conta em **Authentication** no console.
+- No Perfil, o estudante usa **Excluir minha conta e meus dados**, confirma a senha e o app revoga o consentimento, apaga nome, e-mail, telefone, comprovantes e o vínculo com a conta de acesso. O cadastro vira anônimo e o histórico de viagens continua sem identificar a pessoa. A conta do Firebase Auth só é excluída depois que o servidor confirma a gravação dos dados anônimos; se a gravação falhar, nada é excluído. Motoristas e administração continuam pedindo a exclusão à equipe, e a administração pode concluir um pedido pelo painel.
+- O **registro de atividades** guarda entrada e saída do app, cadastro, confirmações, cancelamentos, chamada, presenças, troca de senha e exclusão da conta. Cada pessoa grava só as próprias ações; a hora é conferida pelo servidor (tolerância de 5 minutos) e ninguém altera nem apaga registros, nem a administração.
 - O motorista recebe a senha da administração e precisa **trocá-la no primeiro acesso**.
 - Senhas ficam só no Firebase Auth. O e-mail do primeiro administrador fica só nas regras publicadas; no app vai apenas o hash SHA-256 dele.
 
@@ -158,7 +164,7 @@ Com o Firebase Emulator Suite ligado:
 cd test/firestore_rules; npm install; npm test
 ```
 
-São 25 testes, um por permissão: o que cada perfil lê e grava, prazo, lotação, cadastro só como pendente e o primeiro administrador.
+São **31 testes de regras**: o que cada perfil lê e grava, prazo, lotação, cadastro só como pendente, primeiro administrador, registro de atividades imutável e exclusão da própria conta.
 
 ## Executar no modo local
 
@@ -262,10 +268,12 @@ flutter test
 ```
 
 - `test/backend_test.dart` cobre os critérios de aceite no backend: cadastro pendente, permissões de aprovação e de documentos, auditoria, motivo de rejeição, separação por faculdade, independência entre ida e volta, idempotência e concorrência, limite exato, escopo do motorista, chamada da volta até o histórico, falta na ida, correção pelo admin, viagem cancelada, contato do motorista e persistência.
+- O grupo "Registro de atividades" cobre entrada, cadastro, confirmação, cancelamento, chamada, presenças, idempotência e restauração da demonstração sem apagar o histórico.
+- O grupo "LGPD: termo e exclusão" cobre a exclusão da própria conta com senha, a senha errada que não exclui nada e a falha de gravação que impede apagar a conta de acesso.
 - O grupo "Sincronização e demonstração" cobre a alteração vinda de outro aparelho (tempo real), o aviso de falha ao gravar, a validação antes de criar a conta no Firebase Auth, o perfil localizado pelo e-mail autenticado, a restauração da demonstração e os horários dos pontos.
-- `test/widget_test.dart` testa o login e a navegação de cada perfil e os fluxos de tela: cancelar e reconfirmar a ida mantendo a volta, bloqueio depois do prazo, chamada da volta (presença, encerramento e bloqueio com pendentes), aprovação com auditoria e rejeição com motivo.
+- `test/widget_test.dart` testa o login e a navegação de cada perfil e os fluxos de tela: cancelar e reconfirmar a ida mantendo a volta, bloqueio depois do prazo, chamada da volta (presença, encerramento e bloqueio com pendentes), aprovação com auditoria, rejeição com motivo, exclusão da própria conta e as diretrizes de acessibilidade (contraste, área de toque e rótulos) nas telas principais, além de texto ampliado a 200%.
 
-Última execução (03/12/2026): `flutter analyze` sem problemas, `flutter test` com 73 testes aprovados. No emulador Android (API 35, Google APIs), o APK de debug com `BACKEND=firebase` foi instalado e testado contra o Emulator Suite pelo endereço `10.0.2.2`: catálogo público no login, login da Maria pelo Firebase Auth, viagens com as vagas livres e o cancelamento da ida no Android chegando em tempo real ao painel da admin no navegador (confirmados na ida de 2 para 1). Os grupos "Operação: agenda de viagens" e "Operação: chamada" cobrem conflitos de motorista e de ônibus, data e prazo passados, limite abaixo dos confirmados, avisos automáticos, repetição de viagens, a janela da chamada, o bloqueio do estudante com a chamada aberta e o embarque sem confirmação. No Emulator Suite também foram verificados: catálogo público legível e dados privados negados sem login; chamada aberta pelo motorista com inclusão do Pedro, gravada no Firestore com `walkIn`; e 20 viagens criadas pelo "Repetir". No modo Firebase, com o Emulator Suite e o build web, foram verificados: seed gravado no Firestore (coleções por entidade, sem senhas) com as contas criadas no Auth; login pelo Firebase Auth; sessão mantida ao recarregar; cancelamento da ida pela estudante aparecendo no painel do admin, em outra sessão, sem recarregar; comprovante lido do Storage; aprovação gravada com autor e auditoria; restauração da demonstração propagada para a outra sessão; e leitura e escrita sem login negadas pelas regras. O roteiro de demonstração foi percorrido no navegador (`flutter run -d web-server`) e no emulador Android API 35 (imagem ATD) com o APK de debug: login, cancelamento e reconfirmação da ida com a volta mantida, chamada da volta (bloqueio com pendente e encerramento), histórico do estudante e persistência após reiniciar o app. Num emulador API 35 com imagem Google APIs, o cadastro novo foi concluído pelo seletor de arquivos do sistema: anexo dos três comprovantes, visualização do documento pelo admin, aprovação registrada na auditoria e acesso só às viagens da faculdade escolhida.
+Última execução (03/12/2026): `flutter analyze` sem problemas, `dart format` sem alterações, `flutter test` com 83 testes aprovados e `npm test` (regras do Firestore) com 31 testes aprovados. No emulador Android (API 35, Google APIs), o APK de debug com `BACKEND=firebase` foi instalado e testado contra o Emulator Suite pelo endereço `10.0.2.2`: catálogo público no login, login da Maria pelo Firebase Auth, viagens com as vagas livres e o cancelamento da ida no Android chegando em tempo real ao painel da admin no navegador (confirmados na ida de 2 para 1). Os grupos "Operação: agenda de viagens" e "Operação: chamada" cobrem conflitos de motorista e de ônibus, data e prazo passados, limite abaixo dos confirmados, avisos automáticos, repetição de viagens, a janela da chamada, o bloqueio do estudante com a chamada aberta e o embarque sem confirmação. No Emulator Suite também foram verificados: catálogo público legível e dados privados negados sem login; chamada aberta pelo motorista com inclusão do Pedro, gravada no Firestore com `walkIn`; e 20 viagens criadas pelo "Repetir". No modo Firebase, com o Emulator Suite e o build web, foram verificados: seed gravado no Firestore (coleções por entidade, sem senhas) com as contas criadas no Auth; login pelo Firebase Auth; sessão mantida ao recarregar; cancelamento da ida pela estudante aparecendo no painel do admin, em outra sessão, sem recarregar; comprovante lido do Storage; aprovação gravada com autor e auditoria; restauração da demonstração propagada para a outra sessão; e leitura e escrita sem login negadas pelas regras. O roteiro de demonstração foi percorrido no navegador (`flutter run -d web-server`) e no emulador Android API 35 (imagem ATD) com o APK de debug: login, cancelamento e reconfirmação da ida com a volta mantida, chamada da volta (bloqueio com pendente e encerramento), histórico do estudante e persistência após reiniciar o app. Num emulador API 35 com imagem Google APIs, o cadastro novo foi concluído pelo seletor de arquivos do sistema: anexo dos três comprovantes, visualização do documento pelo admin, aprovação registrada na auditoria e acesso só às viagens da faculdade escolhida.
 
 ## Integração contínua
 

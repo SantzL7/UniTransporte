@@ -2320,7 +2320,7 @@ class AuditScreen extends ConsumerWidget {
                     leading: const Icon(Icons.history),
                     title: Text(entry.action),
                     subtitle: Text(
-                      '${entry.actorName} · ${formatDateTime(entry.atUtc)}'
+                      '${entry.actorName} · ${formatDateTime(entry.recordedAtUtc)}'
                       '${entry.details == null ? '' : '\n${entry.details}'}',
                     ),
                     isThreeLine: entry.details != null,

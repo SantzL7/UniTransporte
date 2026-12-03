@@ -5,6 +5,7 @@ import '../core/config.dart';
 import '../core/format.dart';
 import '../data/controller.dart';
 import '../data/models.dart';
+import '../data/store.dart';
 import 'auth.dart';
 import 'widgets.dart';
 
@@ -185,7 +186,19 @@ class ProfileView extends ConsumerWidget {
                 icon: const Icon(Icons.description_outlined, size: 18),
                 label: const Text('Ler o termo de uso e privacidade'),
               ),
-              if (user.role != UserRole.admin)
+              if (user.role == UserRole.student)
+                TextButton.icon(
+                  onPressed: () => showDialog<void>(
+                    context: context,
+                    builder: (_) => const _DeleteAccountDialog(),
+                  ),
+                  style: TextButton.styleFrom(
+                    foregroundColor: Theme.of(context).colorScheme.error,
+                  ),
+                  icon: const Icon(Icons.person_remove_outlined, size: 18),
+                  label: const Text('Excluir minha conta e meus dados'),
+                )
+              else if (user.role != UserRole.admin)
                 user.deletionRequestedAtUtc != null
                     ? InfoLine(
                         icon: Icons.hourglass_top,
@@ -647,6 +660,98 @@ class _PasswordDialogState extends ConsumerState<PasswordDialog> {
         FilledButton(
           onPressed: _saving ? null : _save,
           child: const Text('Salvar'),
+        ),
+      ],
+    );
+  }
+}
+
+/// Exclusão da conta pelo próprio estudante: revoga o consentimento, apaga
+/// os dados pessoais e a conta de acesso. Pede a senha para confirmar.
+class _DeleteAccountDialog extends ConsumerStatefulWidget {
+  const _DeleteAccountDialog();
+
+  @override
+  ConsumerState<_DeleteAccountDialog> createState() =>
+      _DeleteAccountDialogState();
+}
+
+class _DeleteAccountDialogState extends ConsumerState<_DeleteAccountDialog> {
+  final _password = TextEditingController();
+  bool _deleting = false;
+
+  @override
+  void dispose() {
+    _password.dispose();
+    super.dispose();
+  }
+
+  Future<void> _delete() async {
+    if (_password.text.isEmpty) {
+      showErrorSnack(context, const AppException('Digite sua senha.'));
+      return;
+    }
+    setState(() => _deleting = true);
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      await ref
+          .read(appControllerProvider.notifier)
+          .deleteOwnAccount(_password.text);
+      if (mounted) Navigator.pop(context);
+      messenger.showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Conta excluída. Seus dados pessoais foram apagados e o '
+            'consentimento foi revogado.',
+          ),
+        ),
+      );
+    } on Object catch (error) {
+      if (mounted) showErrorSnack(context, error);
+    } finally {
+      if (mounted) setState(() => _deleting = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return AlertDialog(
+      title: const Text('Excluir minha conta'),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'Isto revoga o seu consentimento e apaga nome, e-mail, '
+              'telefone e a conta de acesso. Suas viagens antigas continuam '
+              'no histórico do transporte, sem identificar você. Não dá para '
+              'desfazer.',
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: _password,
+              obscureText: true,
+              decoration: const InputDecoration(
+                labelText: 'Sua senha, para confirmar',
+              ),
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: _deleting ? null : () => Navigator.pop(context),
+          child: const Text('Voltar'),
+        ),
+        FilledButton(
+          style: FilledButton.styleFrom(
+            backgroundColor: theme.colorScheme.error,
+            foregroundColor: theme.colorScheme.onError,
+          ),
+          onPressed: _deleting ? null : _delete,
+          child: const Text('Excluir conta'),
         ),
       ],
     );

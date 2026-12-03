@@ -877,7 +877,15 @@ class AuditEntry {
     required this.entityId,
     required this.atUtc,
     this.details,
+    this.serverAtUtc,
   });
+
+  /// Hora em que o servidor gravou o registro (Firestore). No armazenamento
+  /// local, vale [atUtc].
+  final DateTime? serverAtUtc;
+
+  /// Hora oficial do registro: a do servidor, quando houver.
+  DateTime get recordedAtUtc => serverAtUtc ?? atUtc;
 
   final String id;
   final String actorId;
@@ -908,6 +916,9 @@ class AuditEntry {
     entityId: json['entityId']! as String,
     atUtc: _dateFromJson(json['atUtc']),
     details: json['details'] as String?,
+    serverAtUtc: json['serverAtUtc'] == null
+        ? null
+        : _dateFromJson(json['serverAtUtc']),
   );
 }
 

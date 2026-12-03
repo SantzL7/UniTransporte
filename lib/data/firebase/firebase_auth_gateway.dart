@@ -118,6 +118,34 @@ class FirebaseAuthGateway implements AuthGateway {
   }
 
   @override
+  Future<void> verifyPassword(String email, String password) async {
+    final user = _auth.currentUser;
+    if (user == null) {
+      throw const AppException('Sessão encerrada.', code: 'unauthenticated');
+    }
+    try {
+      await user.reauthenticateWithCredential(
+        EmailAuthProvider.credential(
+          email: email.trim().toLowerCase(),
+          password: password,
+        ),
+      );
+    } on FirebaseAuthException catch (error) {
+      final translated = _translate(error);
+      throw translated.code == 'auth'
+          ? const AppException('Senha incorreta.', code: 'auth')
+          : translated;
+    }
+  }
+
+  @override
+  Future<void> deleteCurrentAccount() async {
+    final user = _auth.currentUser;
+    if (user == null) return;
+    await _guard(user.delete);
+  }
+
+  @override
   Future<void> sendPasswordReset(String email) async {
     try {
       await _auth.sendPasswordResetEmail(email: email.trim().toLowerCase());

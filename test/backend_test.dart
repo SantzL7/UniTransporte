@@ -1430,8 +1430,8 @@ void main() {
         _throwsCode('auth'),
       );
       expect(
-        backend.auditEntries(_admin).first.action,
-        'Excluir dados pessoais',
+        backend.auditEntries(_admin).map((entry) => entry.action),
+        contains('Excluir dados pessoais'),
       );
     });
 
@@ -1495,6 +1495,68 @@ void main() {
     expect(ida.serviceDate, '2026-12-03');
     expect(volta.departureTime.compareTo(ida.departureTime), greaterThan(0));
     expect(volta.departureTime.compareTo('23:31'), lessThan(0));
+  });
+
+  group('Registro de atividades', () {
+    List<String> actions() =>
+        backend.auditEntries(_admin).map((entry) => entry.action).toList();
+
+    test('registra entrada, cadastro, confirmação, cancelamento e chamada', () {
+      backend.recordSession(_maria, signIn: true);
+      backend.confirmTrip(studentId: _joao, tripId: 'trip-serra-volta-hoje');
+      backend.cancelConfirmation(studentId: _maria, tripId: _auroraIda);
+      backend.openRollCall(driverUserId: _carlos, tripId: _auroraVolta);
+      backend.markAttendance(
+        driverUserId: _carlos,
+        tripId: _auroraVolta,
+        studentId: _maria,
+        status: AttendanceStatus.present,
+      );
+      backend.closeRollCall(driverUserId: _carlos, tripId: _auroraVolta);
+      backend.registerStudent(
+        name: 'Nova Pessoa',
+        email: 'nova@exemplo.com',
+        phone: '(75) 98888-4444',
+        password: 'segredo1',
+        collegeId: 'college-aurora',
+        documents: _documents(),
+        privacyConsent: true,
+      );
+      expect(
+        actions(),
+        containsAll([
+          'Entrar no app',
+          'Confirmar trecho',
+          'Cancelar trecho',
+          'Abrir chamada',
+          'Registrar presente',
+          'Encerrar chamada',
+          'Solicitar cadastro',
+        ]),
+      );
+      final confirm = backend
+          .auditEntries(_admin)
+          .firstWhere((entry) => entry.action == 'Confirmar trecho');
+      expect(confirm.actorId, _joao);
+      expect(confirm.entity, 'viagem');
+      expect(confirm.atUtc, _now);
+    });
+
+    test('repetir a mesma confirmação não gera registro novo', () {
+      backend.confirmTrip(studentId: _joao, tripId: 'trip-serra-volta-hoje');
+      final count = actions().length;
+      backend.confirmTrip(studentId: _joao, tripId: 'trip-serra-volta-hoje');
+      expect(actions().length, count);
+    });
+
+    test('restaurar a demonstração mantém os registros anteriores', () async {
+      backend.recordSession(_maria, signIn: true);
+      final before = backend.data.audit.map((entry) => entry.id).toSet();
+      await backend.resetDemo(_admin);
+      final after = backend.data.audit.map((entry) => entry.id).toSet();
+      expect(after.containsAll(before), isTrue);
+      expect(actions(), contains('Restaurar demonstração'));
+    });
   });
 }
 
