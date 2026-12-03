@@ -836,8 +836,7 @@ class StudentTripDetailScreen extends ConsumerWidget {
                     (stop) => InfoLine(
                       icon: Icons.place_outlined,
                       label: 'Ponto ${stop.order}',
-                      value:
-                          '${stop.name}${stop.time == null ? '' : ' · ${stop.time}'}',
+                      value: _stopLabel(stop, route, trip),
                     ),
                   ),
               ],
@@ -849,4 +848,13 @@ class StudentTripDetailScreen extends ConsumerWidget {
       ),
     );
   }
+}
+
+String _stopLabel(Stop stop, BusRoute route, Trip trip) {
+  final time = stopTimeForTrip(
+    stopTime: stop.time,
+    firstStopTime: route.stops.isEmpty ? null : route.stops.first.time,
+    departureTime: trip.departureTime,
+  );
+  return time == null ? stop.name : '${stop.name} · $time';
 }

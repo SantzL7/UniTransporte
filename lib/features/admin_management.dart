@@ -597,23 +597,20 @@ class _DriverFormScreenState extends ConsumerState<_DriverFormScreen> {
     super.dispose();
   }
 
-  void _save() {
+  Future<void> _save() async {
     if (!_formKey.currentState!.validate()) return;
     final controller = ref.read(appControllerProvider.notifier);
     final backend = controller.backend;
     final adminId = controller.currentUser!.id;
     try {
       if (widget.driver == null) {
-        controller.mutate(
-          () => backend.createDriver(
-            adminId: adminId,
-            name: _name.text,
-            phone: _phone.text,
-            license: _license.text,
-            email: _email.text,
-            password: _password.text,
-            active: _active,
-          ),
+        await controller.createDriver(
+          name: _name.text,
+          phone: _phone.text,
+          license: _license.text,
+          email: _email.text,
+          password: _password.text,
+          active: _active,
         );
       } else {
         controller.mutate(
@@ -627,10 +624,11 @@ class _DriverFormScreenState extends ConsumerState<_DriverFormScreen> {
           ),
         );
       }
+      if (!mounted) return;
       showSuccessSnack(context, 'Motorista salvo.');
       Navigator.pop(context);
     } on Object catch (error) {
-      showErrorSnack(context, error);
+      if (mounted) showErrorSnack(context, error);
     }
   }
 

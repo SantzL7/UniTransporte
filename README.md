@@ -14,13 +14,22 @@ Há três perfis, cada um com sua navegação:
 | --- | --- |
 | Telas por perfil | `lib/features/` (`auth`, `student`, `driver`, `admin`, `admin_management`, `common`, `widgets`) |
 | Estado e sessão | `lib/data/controller.dart` (Riverpod `AppController`) |
-| Backend local (regras e permissões) | `lib/data/backend.dart` (`LocalBackend`) |
+| Regras de negócio e permissões | `lib/data/backend.dart` (`LocalBackend`) |
+| Firebase (Auth, Firestore em tempo real, Storage) | `lib/data/firebase/`, `firebase.json`, `firestore.rules`, `storage.rules` |
+| Configuração de execução (`--dart-define`) | `lib/core/config.dart` |
 | Modelo de dados | `lib/data/models.dart` |
 | Persistência e relógio | `lib/data/store.dart` (`SharedPreferences`, `Clock`) |
 | Dados fictícios | `lib/data/seed.dart` |
 | Contrato (entidades, estados, operações, erros) | [`docs/CONTRATO.md`](docs/CONTRATO.md) |
 
-Por decisão já tomada no projeto, o backend roda localmente, dentro do app. Todas as regras ficam no `LocalBackend`, fora da interface, e a [`docs/CONTRATO.md`](docs/CONTRATO.md) descreve as operações que um backend remoto (Firebase ou REST) precisaria reproduzir. Por isso não há Firebase Emulator nem servidor separado para subir.
+O app roda de dois jeitos, escolhidos na compilação:
+
+| Modo | Login | Banco | Comprovantes | Uso |
+| --- | --- | --- | --- | --- |
+| **Firebase** (`--dart-define=BACKEND=firebase`) | Firebase Auth | Cloud Firestore, sincronizado em tempo real entre aparelhos | Cloud Storage | apresentação com vários aparelhos |
+| **Local** (padrão) | senha com salt e hash no app | `SharedPreferences` | pasta privada do app | testes automatizados e uso offline |
+
+Nos dois modos, as regras de negócio ficam no `LocalBackend`, fora da interface, e as telas são as mesmas. No modo Firebase, cada entidade vira um documento na coleção de mesmo nome (`users`, `trips`, `confirmations`, `attendances`, `rollCalls`, `audit`...). As senhas ficam só no Firebase Auth, nunca no Firestore. A [`docs/CONTRATO.md`](docs/CONTRATO.md) descreve as operações e o caminho para levar as regras para Cloud Functions.
 
 ## Pré-requisitos (Windows / VS Code)
 
@@ -33,7 +42,61 @@ C:\src\flutter\bin\flutter --version
 - Para rodar no Android: Android Studio com um emulador, ou um aparelho com depuração USB. Para testar rápido, use o Chrome (`-d chrome`).
 - No VS Code: extensões **Flutter** e **Dart**. Aponte `dart.flutterSdkPath` para `C:\src\flutter` se outra versão estiver no `PATH`.
 
-## Executar
+## Executar com Firebase (apresentação)
+
+O Firebase roda localmente no **Firebase Emulator Suite**, com o projeto `demo-unitransporte`. Projetos com prefixo `demo-` não precisam de conta Google, chave nem credencial, e nada vai para a nuvem.
+
+Pré-requisitos extras: Node.js 18+ e Java 11+ (o emulador do Firestore usa Java). Instale a CLI uma vez:
+
+```powershell
+npm install -g firebase-tools
+```
+
+**1. Suba o Firebase** (Auth 9099, Firestore 8080, Storage 9199, painel em http://localhost:4000). O `--export-on-exit` salva os dados ao encerrar com Ctrl+C:
+
+```powershell
+firebase emulators:start --project demo-unitransporte --import=./firebase-data --export-on-exit
+```
+
+Na primeira vez, a pasta `firebase-data` ainda não existe. Rode sem o `--import`:
+
+```powershell
+firebase emulators:start --project demo-unitransporte --export-on-exit=./firebase-data
+```
+
+**2. Rode o app** em outro terminal. No primeiro uso, o app cria as contas fictícias no Firebase Auth e grava o seed no Firestore, autenticado como o primeiro administrador.
+
+No navegador:
+
+```powershell
+flutter run -d chrome --dart-define=BACKEND=firebase --dart-define=DEMO_MODE=true
+```
+
+No emulador Android, que acessa o computador por `10.0.2.2`, endereço já configurado:
+
+```powershell
+flutter run -d <id-do-emulador> --dart-define=BACKEND=firebase --dart-define=DEMO_MODE=true
+```
+
+Num **celular real na mesma rede Wi-Fi**, informe o IP do computador (veja com `ipconfig`) e libere as portas 8080, 9099 e 9199 no Firewall do Windows:
+
+```powershell
+flutter run -d <id-do-celular> --dart-define=BACKEND=firebase --dart-define=DEMO_MODE=true --dart-define=FIREBASE_HOST=192.168.0.10
+```
+
+Ou gere um APK para instalar em vários celulares (o build de debug libera HTTP para o emulador; o de release, não):
+
+```powershell
+flutter build apk --debug --dart-define=BACKEND=firebase --dart-define=DEMO_MODE=true --dart-define=FIREBASE_HOST=192.168.0.10
+```
+
+**Tempo real:** abra o app em dois aparelhos, ou em duas abas do navegador em origens diferentes (por exemplo `localhost` e `127.0.0.1`, que guardam sessões separadas). Uma confirmação, aprovação ou chamada feita num aparece no outro sem recarregar.
+
+**Sessão:** o Firebase Auth mantém o login ao fechar e reabrir o app. Sem ninguém logado, o app usa uma sessão anônima que só lê, para mostrar a lista de faculdades no cadastro.
+
+**Regras de segurança** ([`firestore.rules`](firestore.rules), [`storage.rules`](storage.rules)): sem login, nada é lido nem gravado. A sessão anônima só lê. Gravar exige conta com e-mail e senha. Os comprovantes no Storage nunca são públicos e têm limite de 2 MB.
+
+## Executar no modo local
 
 ```powershell
 flutter pub get
@@ -67,7 +130,9 @@ O estado do app fica no `SharedPreferences`. O conteúdo dos comprovantes fica �
 
 ### Dados fictícios
 
-Na primeira execução o app gera os dados de demonstração e os salva localmente. As viagens "de hoje" são calculadas a partir do horário atual, para que as janelas de confirmação estejam abertas. Para recriar os dados (por exemplo, no dia seguinte):
+Na primeira execução o app gera os dados de demonstração e os salva (no Firestore ou localmente). As viagens "de hoje" são calculadas a partir do horário atual, para que as janelas de confirmação estejam abertas. Os horários dos pontos acompanham a partida de cada viagem.
+
+Para recriar os dados (por exemplo, no dia seguinte), entre como administrador e use **Perfil → Restaurar dados de demonstração**. No modo Firebase, todos os aparelhos recebem os dados novos na hora. O botão só aparece no modo demonstração. Também dá para recriar ao abrir o app:
 
 ```powershell
 flutter run -d chrome --dart-define=RESET_DEMO=true
@@ -75,7 +140,7 @@ flutter run -d chrome --dart-define=RESET_DEMO=true
 
 ## Contas de demonstração
 
-Em builds de desenvolvimento (`flutter run`), a tela de login lista essas contas e preenche os campos com um toque. Em builds de release (`--release`), a lista e o preenchimento não aparecem.
+Em builds de desenvolvimento (`flutter run`) ou com `--dart-define=DEMO_MODE=true` (inclusive em release), a tela de login lista essas contas e preenche os campos com um toque. Sem isso, em release, a lista e o preenchimento não aparecem.
 
 | Perfil | E-mail | Senha | Situação |
 | --- | --- | --- | --- |
@@ -87,7 +152,7 @@ Em builds de desenvolvimento (`flutter run`), a tela de login lista essas contas
 | Estudante | `lucas@unitransporte.demo` | `estudante123` | pendente de análise |
 | Estudante | `bia@unitransporte.demo` | `estudante123` | rejeitada (motivo visível) |
 
-São credenciais fictícias, válidas só no armazenamento local.
+São credenciais fictícias, válidas só no armazenamento local ou no Firebase Emulator.
 
 ## Roteiro de demonstração
 
@@ -126,9 +191,10 @@ flutter test
 ```
 
 - `test/backend_test.dart` cobre os critérios de aceite no backend: cadastro pendente, permissões de aprovação e de documentos, auditoria, motivo de rejeição, separação por faculdade, independência entre ida e volta, idempotência e concorrência, limite exato, escopo do motorista, chamada da volta até o histórico, falta na ida, correção pelo admin, viagem cancelada, contato do motorista e persistência.
+- O grupo "Sincronização e demonstração" cobre a alteração vinda de outro aparelho (tempo real), o aviso de falha ao gravar, a validação antes de criar a conta no Firebase Auth, o perfil localizado pelo e-mail autenticado, a restauração da demonstração e os horários dos pontos.
 - `test/widget_test.dart` testa o login e a navegação de cada perfil e os fluxos de tela: cancelar e reconfirmar a ida mantendo a volta, bloqueio depois do prazo, chamada da volta (presença, encerramento e bloqueio com pendentes), aprovação com auditoria e rejeição com motivo.
 
-Última execução (03/12/2026): `flutter analyze` sem problemas, `flutter test` com 42 testes aprovados. O roteiro de demonstração foi percorrido no navegador (`flutter run -d web-server`) e no emulador Android API 35 (imagem ATD) com o APK de debug: login, cancelamento e reconfirmação da ida com a volta mantida, chamada da volta (bloqueio com pendente e encerramento), histórico do estudante e persistência após reiniciar o app. Num emulador API 35 com imagem Google APIs, o cadastro novo foi concluído pelo seletor de arquivos do sistema: anexo dos três comprovantes, visualização do documento pelo admin, aprovação registrada na auditoria e acesso só às viagens da faculdade escolhida.
+Última execução (03/12/2026): `flutter analyze` sem problemas, `flutter test` com 49 testes aprovados. No modo Firebase, com o Emulator Suite e o build web, foram verificados: seed gravado no Firestore (coleções por entidade, sem senhas) com as contas criadas no Auth; login pelo Firebase Auth; sessão mantida ao recarregar; cancelamento da ida pela estudante aparecendo no painel do admin, em outra sessão, sem recarregar; comprovante lido do Storage; aprovação gravada com autor e auditoria; restauração da demonstração propagada para a outra sessão; e leitura e escrita sem login negadas pelas regras. O roteiro de demonstração foi percorrido no navegador (`flutter run -d web-server`) e no emulador Android API 35 (imagem ATD) com o APK de debug: login, cancelamento e reconfirmação da ida com a volta mantida, chamada da volta (bloqueio com pendente e encerramento), histórico do estudante e persistência após reiniciar o app. Num emulador API 35 com imagem Google APIs, o cadastro novo foi concluído pelo seletor de arquivos do sistema: anexo dos três comprovantes, visualização do documento pelo admin, aprovação registrada na auditoria e acesso só às viagens da faculdade escolhida.
 
 ## Integração contínua
 
@@ -165,4 +231,11 @@ O workflow não usa segredos. Quando o build de release precisar de assinatura, 
 
 ## Fora do escopo atual
 
-GPS em tempo real, notificações push, QR Code e pagamento ficam para etapas futuras. Migrar para um backend remoto (Firebase) também é um passo futuro, e o contrato já está documentado para isso.
+GPS em tempo real, notificações push, QR Code e pagamento ficam para etapas futuras.
+
+Próximos passos do Firebase:
+
+- Levar as operações do `LocalBackend` para **Cloud Functions**. Hoje as regras de negócio rodam no app e o Firestore só exige conta autenticada para gravar.
+- Detalhar as regras por perfil e por documento, com o `uid` do Auth no cadastro.
+- Usar transações por confirmação (`{tripId}_{studentId}`). Hoje, gravações simultâneas de dois aparelhos no mesmo registro seguem a regra "a última vale".
+- Publicar num projeto Firebase real.

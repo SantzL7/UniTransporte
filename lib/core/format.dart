@@ -76,3 +76,30 @@ String deadlineLabel(DateTime deadlineUtc, DateTime nowUtc) {
   }
   return 'Encerra em ${remaining.inDays} dia(s)';
 }
+
+/// Horário do ponto nesta viagem: os horários da rota são a referência e são
+/// deslocados para que o primeiro ponto coincida com a partida da viagem.
+String? stopTimeForTrip({
+  required String? stopTime,
+  required String? firstStopTime,
+  required String departureTime,
+}) {
+  int? minutes(String? value) {
+    if (value == null) return null;
+    final parts = value.split(':');
+    if (parts.length != 2) return null;
+    final hours = int.tryParse(parts[0]);
+    final mins = int.tryParse(parts[1]);
+    if (hours == null || mins == null) return null;
+    return hours * 60 + mins;
+  }
+
+  final stop = minutes(stopTime);
+  final first = minutes(firstStopTime);
+  final departure = minutes(departureTime);
+  if (stop == null) return null;
+  if (first == null || departure == null) return stopTime;
+  final shifted = (stop - first + departure) % (24 * 60);
+  return '${(shifted ~/ 60).toString().padLeft(2, '0')}:'
+      '${(shifted % 60).toString().padLeft(2, '0')}';
+}

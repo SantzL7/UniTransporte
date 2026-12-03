@@ -4,4 +4,7 @@
          to allow setting breakpoints, to provide hot reload, etc.
     -->
     <uses-permission android:name="android.permission.INTERNET"/>
+    <!-- O Firebase Emulator Suite responde por HTTP sem TLS na rede local.
+         Liberado só nos builds de debug e profile, nunca no de release. -->
+    <application android:usesCleartextTraffic="true" />
 </manifest>

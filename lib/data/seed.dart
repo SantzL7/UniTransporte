@@ -637,6 +637,17 @@ Future<void> storeSeedDocuments(AppData data, DocumentStore documents) async {
   }
 }
 
+/// Senha fictícia de cada conta do seed, pelo perfil. Usada para preencher o
+/// login no modo demonstração e para criar as contas no Firebase Auth.
+String demoPasswordFor(UserRole role) => switch (role) {
+  UserRole.admin => 'admin123',
+  UserRole.driver => 'motorista123',
+  UserRole.student => 'estudante123',
+};
+
+/// E-mail do primeiro administrador do seed.
+const demoAdminEmail = 'admin@unitransporte.demo';
+
 Future<AppData> loadOrSeed(
   LocalStore store,
   Clock clock, {
@@ -644,23 +655,41 @@ Future<AppData> loadOrSeed(
 }) async {
   final stored = await store.load();
   if (stored != null && stored.isNotEmpty) {
+    AppData? data;
+    var version = AppData.schemaVersion;
     try {
-      final data = AppData.decode(stored);
-      if (data.users.isNotEmpty) {
-        // Migração do formato 1: move o conteúdo embutido para o store e
-        // regrava o estado já com os prazos corrigidos.
+      final json = jsonDecode(stored) as Map<String, Object?>;
+      version = json['version'] as int? ?? 1;
+      data = AppData.fromJson(json);
+    } on Object {
+      // Dados corrompidos: recria a demonstração.
+      data = null;
+    }
+    if (data != null && data.users.isNotEmpty) {
+      // Migração do formato 1: move o conteúdo embutido para o store e
+      // regrava o estado já com os prazos corrigidos. Dados já no formato
+      // atual não são regravados (no Firebase, um visitante só lê).
+      if (version < AppData.schemaVersion ||
+          data.legacyDocumentContents.isNotEmpty) {
         if (documents != null) {
           for (final entry in data.legacyDocumentContents.entries) {
             await documents.put(entry.key, base64Decode(entry.value));
           }
         }
         await store.save(data.encode());
-        return data;
       }
-    } on Object {
-      // Dados corrompidos: recria a demonstração.
+      return data;
     }
   }
+  return seedInto(store, clock, documents: documents);
+}
+
+/// Grava um seed novo, com as viagens de hoje calculadas pelo relógio.
+Future<AppData> seedInto(
+  LocalStore store,
+  Clock clock, {
+  DocumentStore? documents,
+}) async {
   final seed = buildSeed(clock.nowUtc());
   if (documents != null) await storeSeedDocuments(seed, documents);
   await store.save(seed.encode());

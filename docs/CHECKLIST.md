@@ -17,7 +17,7 @@ Baseado nos requisitos e critérios de aceite do projeto. Legenda: `[x]` impleme
 - [x] Senhas com salt e hash
 - [x] Contas de demonstração só em build de debug
 - [ ] Recuperação de senha
-- [ ] Autenticação real (Firebase Auth ou equivalente)
+- [x] Autenticação real com Firebase Auth (modo `BACKEND=firebase`), com sessão mantida ao reabrir o app
 
 ## 2. Estudante
 
@@ -88,13 +88,14 @@ Baseado nos requisitos e critérios de aceite do projeto. Legenda: `[x]` impleme
 - [x] Conteúdo dos documentos fora do estado principal
 - [x] Versão do formato e migração
 - [x] Dados fictícios reproduzíveis, com opção de reset (`RESET_DEMO`)
-- [ ] Backend remoto (Firebase Functions, Firestore e Storage) com regras de segurança
-- [ ] Firebase Emulator Suite para execução local
-- [ ] Tratamento de falha de conectividade (`unavailable`) com backend remoto
+- [x] Firestore (coleções por entidade, tempo real) e Storage, com regras de segurança
+- [ ] Regras de negócio em Cloud Functions (hoje validadas no app)
+- [x] Firebase Emulator Suite para execução local (projeto `demo-unitransporte`)
+- [x] Falha de rede no login (`unavailable`) e falha de gravação avisadas na tela
 
 ## 8. Qualidade e entrega
 
-- [x] `dart format`, `flutter analyze` sem avisos, `flutter test` com 42 testes
+- [x] `dart format`, `flutter analyze` sem avisos, `flutter test` com 49 testes
 - [x] Testes dos critérios de aceite no backend
 - [x] Testes de widget para login e navegação de cada perfil
 - [x] README com instalação, execução, contas e roteiro de demonstração
@@ -102,7 +103,8 @@ Baseado nos requisitos e critérios de aceite do projeto. Legenda: `[x]` impleme
 - [x] Testes de widget para confirmação, chamada e aprovação
 - [x] Execução no emulador Android (API 35): login, confirmação por trecho, chamada da volta, histórico e persistência após reiniciar o app
 - [x] Cadastro completo no Android com o seletor de arquivos do sistema (imagem Google APIs): anexo dos três comprovantes, revisão do documento pelo admin, aprovação com auditoria e acesso só às viagens da faculdade
-- [ ] Ajustar horários dos pontos às viagens "de hoje" geradas pelo seed (hoje os pontos mantêm os horários fixos da rota)
+- [x] Horários dos pontos acompanham a partida de cada viagem
+- [x] Modo demonstração (`DEMO_MODE`) e botão para restaurar os dados fictícios
 - [x] Repositório Git, convenção de commits documentada e CI (GitHub Actions)
 - [x] Publicar o repositório num remoto (GitHub) com o CI passando
 - [ ] Build de release para Android (assinatura e ícone)

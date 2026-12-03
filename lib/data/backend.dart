@@ -1,11 +1,14 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
 
 import 'package:crypto/crypto.dart';
 
+import '../core/config.dart';
 import '../core/format.dart';
 import 'document_store.dart';
 import 'models.dart';
+import 'seed.dart';
 import 'store.dart';
 
 class PickedDocument {
@@ -71,7 +74,9 @@ class LocalBackend {
     required this.store,
     required this.clock,
     DocumentStore? documentStore,
-  }) : documentStore = documentStore ?? MemoryDocumentStore();
+  }) : documentStore = documentStore ?? MemoryDocumentStore() {
+    _remoteSubscription = store.remoteChanges.listen(_applyRemote);
+  }
 
   final AppData data;
   final LocalStore store;
@@ -86,7 +91,40 @@ class LocalBackend {
   String _newId(String prefix) =>
       '$prefix-${clock.nowUtc().microsecondsSinceEpoch}-${_sequence++}';
 
-  void _persist() => ignoreFuture(store.save(data.encode()));
+  final StreamController<void> _changes = StreamController.broadcast();
+  final StreamController<Object> _persistErrors = StreamController.broadcast();
+  StreamSubscription<String>? _remoteSubscription;
+
+  /// Emite quando outro aparelho altera os dados (tempo real).
+  Stream<void> get changes => _changes.stream;
+
+  /// Emite quando uma gravação falha (sem conexão, permissão, espaço).
+  Stream<Object> get persistErrors => _persistErrors.stream;
+
+  void _applyRemote(String json) {
+    try {
+      data.replaceWith(AppData.decode(json));
+      _changes.add(null);
+    } on Object catch (error) {
+      _persistErrors.add(error);
+    }
+  }
+
+  Future<void> dispose() async {
+    await _remoteSubscription?.cancel();
+    await _changes.close();
+    await _persistErrors.close();
+  }
+
+  void _persist() => _report(store.save(data.encode()));
+
+  void _report(Future<void> future) {
+    unawaited(
+      future.catchError((Object error) {
+        if (!_persistErrors.isClosed) _persistErrors.add(error);
+      }),
+    );
+  }
 
   static String newSalt() {
     final random = Random.secure();
@@ -111,6 +149,35 @@ class LocalBackend {
       throw const AppException('E-mail ou senha inválidos.', code: 'auth');
     }
     return user;
+  }
+
+  /// Conta já autenticada por um provedor externo (Firebase Auth): a senha
+  /// foi validada lá, aqui só se localiza o perfil pelo e-mail.
+  UserAccount accountForEmail(String email) {
+    final normalized = email.trim().toLowerCase();
+    for (final user in data.users) {
+      if (user.email == normalized) return user;
+    }
+    throw const AppException(
+      'Conta autenticada, mas sem cadastro no UniTransporte.',
+      code: 'not-found',
+    );
+  }
+
+  /// Recria os dados fictícios (viagens de hoje pelo relógio atual). Só o
+  /// administrador, e só no modo demonstração.
+  Future<void> resetDemo(String adminId) async {
+    requireAdmin(adminId);
+    if (!demoMode) {
+      throw const AppException(
+        'Disponível apenas no modo demonstração.',
+        code: 'forbidden',
+      );
+    }
+    final seed = buildSeed(clock.nowUtc());
+    await storeSeedDocuments(seed, documentStore);
+    data.replaceWith(seed);
+    await store.save(data.encode());
   }
 
   UserAccount _userById(String id) {
@@ -164,6 +231,7 @@ class LocalBackend {
     required String password,
     required String collegeId,
     required List<PickedDocument> documents,
+    bool dryRun = false,
   }) {
     final cleanName = name.trim();
     final cleanEmail = email.trim().toLowerCase();
@@ -226,6 +294,8 @@ class LocalBackend {
       createdAtUtc: now,
       updatedAtUtc: now,
     );
+    // `dryRun`: só valida (usado antes de criar a conta no Firebase Auth).
+    if (dryRun) return student;
     data.users.add(student);
     for (final picked in documents) {
       _storeDocument(ownerId: student.id, picked: picked, now: now);
@@ -266,7 +336,7 @@ class LocalBackend {
         uploadedAtUtc: now,
       ),
     );
-    ignoreFuture(documentStore.put(id, picked.bytes));
+    _report(documentStore.put(id, picked.bytes));
   }
 
   /// Reenvio de cadastro após rejeição ou correção enquanto pendente.
@@ -1168,6 +1238,7 @@ class LocalBackend {
     required String email,
     required String password,
     bool active = true,
+    bool dryRun = false,
   }) {
     final admin = requireAdmin(adminId);
     final cleanEmail = email.trim().toLowerCase();
@@ -1216,6 +1287,8 @@ class LocalBackend {
       reviewedBy: admin.id,
       reviewedAtUtc: now,
     );
+    // `dryRun`: só valida (usado antes de criar a conta no Firebase Auth).
+    if (dryRun) return driver;
     data.drivers.add(driver);
     data.users.add(user);
     data.drivers[data.drivers.length - 1] = driver.copyWith(userId: user.id);
@@ -1780,9 +1853,7 @@ class LocalBackend {
   /// Contas fictícias exibidas na tela de login. Só existe em builds de
   /// desenvolvimento; em release devolve lista vazia.
   List<UserAccount> demoAccounts() {
-    var debug = false;
-    assert(debug = true);
-    if (!debug) return const [];
+    if (!demoMode) return const [];
     return List.unmodifiable(
       data.users.where((user) => user.email.endsWith('@unitransporte.demo')),
     );

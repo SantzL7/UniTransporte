@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -862,4 +863,154 @@ void main() {
       expect(reloaded.users.length, seeded.users.length);
     });
   });
+
+  group('Sincronização e demonstração', () {
+    test('alteração de outro aparelho chega em tempo real', () async {
+      final remote = _RemoteStore();
+      final synced = LocalBackend(
+        data: buildSeed(_now),
+        store: remote,
+        clock: clock,
+      );
+      final notified = synced.changes.first;
+
+      // Outro aparelho: Maria confirma a volta.
+      final other = LocalBackend(
+        data: buildSeed(_now),
+        store: MemoryStore(),
+        clock: clock,
+      );
+      other.confirmTrip(studentId: _maria, tripId: _auroraVolta);
+      remote.emit(other.data.encode());
+
+      await notified;
+      expect(
+        synced
+            .studentTripStatus(
+              requesterId: _admin,
+              tripId: _auroraVolta,
+              studentId: _maria,
+            )
+            .isConfirmed,
+        isTrue,
+      );
+      await synced.dispose();
+    });
+
+    test('falha ao gravar é avisada, não engolida', () async {
+      final failing = LocalBackend(
+        data: buildSeed(_now),
+        store: _FailingStore(),
+        clock: clock,
+      );
+      final error = failing.persistErrors.first;
+      failing.confirmTrip(studentId: _joao, tripId: 'trip-serra-volta-hoje');
+      expect(await error, isA<StateError>());
+    });
+
+    test('cadastro com dryRun valida sem gravar', () {
+      final before = backend.data.users.length;
+      backend.registerStudent(
+        name: 'Teste Silva',
+        email: 'teste@exemplo.com',
+        phone: '(75) 98888-0000',
+        password: 'segredo1',
+        collegeId: 'college-aurora',
+        documents: _documents(),
+        dryRun: true,
+      );
+      expect(backend.data.users.length, before);
+      expect(
+        () => backend.registerStudent(
+          name: 'Teste Silva',
+          email: 'maria@unitransporte.demo',
+          phone: '(75) 98888-0000',
+          password: 'segredo1',
+          collegeId: 'college-aurora',
+          documents: _documents(),
+          dryRun: true,
+        ),
+        _throwsCode('email-in-use'),
+      );
+    });
+
+    test('perfil localizado pelo e-mail autenticado no provedor', () {
+      expect(backend.accountForEmail(' MARIA@unitransporte.demo ').id, _maria);
+      expect(
+        () => backend.accountForEmail('ninguem@exemplo.com'),
+        _throwsCode('not-found'),
+      );
+    });
+
+    test('restaurar demonstração recria o seed e exige admin', () async {
+      final seedCount = backend.data.confirmations.length;
+      backend.confirmTrip(studentId: _joao, tripId: 'trip-serra-volta-hoje');
+      expect(backend.data.confirmations.length, seedCount + 1);
+      await expectLater(
+        backend.resetDemo(_maria),
+        throwsA(isA<AppException>()),
+      );
+      await backend.resetDemo(_admin);
+      expect(backend.data.confirmations.length, seedCount);
+    });
+
+    test('carregar dados atuais não regrava o banco', () async {
+      final store = _CountingStore();
+      await loadOrSeed(store, clock);
+      final saves = store.saves;
+      await loadOrSeed(store, clock);
+      expect(store.saves, saves);
+    });
+
+    test('horário dos pontos acompanha a partida da viagem', () {
+      expect(
+        stopTimeForTrip(
+          stopTime: '06:10',
+          firstStopTime: '05:40',
+          departureTime: '16:00',
+        ),
+        '16:30',
+      );
+      expect(
+        stopTimeForTrip(
+          stopTime: '00:20',
+          firstStopTime: '23:50',
+          departureTime: '23:50',
+        ),
+        '00:20',
+      );
+      expect(
+        stopTimeForTrip(
+          stopTime: null,
+          firstStopTime: '05:40',
+          departureTime: '16:00',
+        ),
+        isNull,
+      );
+    });
+  });
+}
+
+class _RemoteStore extends MemoryStore {
+  final _controller = StreamController<String>.broadcast();
+
+  void emit(String json) => _controller.add(json);
+
+  @override
+  Stream<String> get remoteChanges => _controller.stream;
+}
+
+class _FailingStore extends MemoryStore {
+  @override
+  Future<void> save(String value) async => throw StateError('sem conexão');
+}
+
+class _CountingStore extends MemoryStore {
+  int saves = 0;
+
+  @override
+  Future<void> save(String value) {
+    saves++;
+    return super.save(value);
+  }
 }

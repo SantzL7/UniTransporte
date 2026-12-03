@@ -1,0 +1,16 @@
+rules_version = '2';
+
+// Comprovantes dos estudantes: nunca públicos. Só contas com e-mail e senha
+// leem ou gravam, e o app só entrega o arquivo ao titular e ao administrador.
+// Limite de 2 MB por arquivo, o mesmo validado no cadastro.
+service firebase.storage {
+  match /b/{bucket}/o {
+    match /documentos/{documentId} {
+      allow read: if request.auth != null
+        && request.auth.token.firebase.sign_in_provider != 'anonymous';
+      allow write: if request.auth != null
+        && request.auth.token.firebase.sign_in_provider != 'anonymous'
+        && (request.resource == null || request.resource.size <= 2 * 1024 * 1024);
+    }
+  }
+}

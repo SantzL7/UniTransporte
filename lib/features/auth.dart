@@ -1,13 +1,14 @@
 import 'package:file_picker/file_picker.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
+import '../core/config.dart';
 import '../data/backend.dart';
 import '../data/controller.dart';
 import '../data/models.dart';
+import '../data/seed.dart';
 import '../data/store.dart';
 import 'widgets.dart';
 
@@ -32,11 +33,11 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
     super.dispose();
   }
 
-  void _submit() {
+  Future<void> _submit() async {
     if (!_formKey.currentState!.validate()) return;
     setState(() => _submitting = true);
     try {
-      ref
+      await ref
           .read(appControllerProvider.notifier)
           .signIn(_email.text.trim(), _password.text);
     } on Object catch (error) {
@@ -48,13 +49,9 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
 
   /// Só em builds de desenvolvimento: preenche as credenciais fictícias.
   void _fillDemo(UserAccount user) {
-    if (!kDebugMode) return;
+    if (!demoMode) return;
     _email.text = user.email;
-    _password.text = switch (user.role) {
-      UserRole.admin => 'admin123',
-      UserRole.driver => 'motorista123',
-      UserRole.student => 'estudante123',
-    };
+    _password.text = demoPasswordFor(user.role);
     setState(() {});
   }
 
@@ -63,7 +60,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
     final theme = Theme.of(context);
     final backend = ref.watch(backendProvider);
     // Vazio em release: o backend só expõe as contas fictícias em debug.
-    final demoAccounts = kDebugMode
+    final demoAccounts = demoMode
         ? backend.demoAccounts()
         : const <UserAccount>[];
     final demoUsers = demoAccounts
@@ -358,17 +355,14 @@ class _SignupScreenState extends ConsumerState<SignupScreen> {
           Navigator.pop(context);
         }
       } else {
-        final student = controller.mutate(
-          () => backend.registerStudent(
-            name: _name.text,
-            email: _email.text,
-            phone: _phone.text,
-            password: _password.text,
-            collegeId: _collegeId!,
-            documents: _picked.values.toList(),
-          ),
+        await controller.registerStudent(
+          name: _name.text,
+          email: _email.text,
+          phone: _phone.text,
+          password: _password.text,
+          collegeId: _collegeId!,
+          documents: _picked.values.toList(),
         );
-        controller.signIn(student.email, _password.text);
         if (mounted) {
           showSuccessSnack(
             context,

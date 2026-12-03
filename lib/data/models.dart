@@ -920,6 +920,31 @@ class AppData {
 
   String encode() => jsonEncode(toJson());
 
+  /// Troca todo o conteúdo pelo de [other], mantendo as mesmas listas (o
+  /// backend guarda a referência de [AppData]). Usado ao receber o estado
+  /// gravado por outro aparelho e ao restaurar a demonstração.
+  void replaceWith(AppData other) {
+    void swap<T>(List<T> target, List<T> source) {
+      final copy = List<T>.of(source);
+      target
+        ..clear()
+        ..addAll(copy);
+    }
+
+    swap(colleges, other.colleges);
+    swap(buses, other.buses);
+    swap(drivers, other.drivers);
+    swap(routes, other.routes);
+    swap(trips, other.trips);
+    swap(users, other.users);
+    swap(documents, other.documents);
+    swap(confirmations, other.confirmations);
+    swap(attendances, other.attendances);
+    swap(rollCalls, other.rollCalls);
+    swap(notices, other.notices);
+    swap(audit, other.audit);
+  }
+
   factory AppData.fromJson(Map<String, Object?> json) {
     List<T> parse<T>(String key, T Function(Map<String, Object?>) build) =>
         (json[key] as List<Object?>? ?? const [])

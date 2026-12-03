@@ -56,3 +56,10 @@ GoogleService-Info.plist
 firebase_options.dart
 service-account*.json
 **/documentos/
+
+# Firebase Emulator Suite (dados locais da demonstração)
+firebase-data/
+firebase-debug.log
+firestore-debug.log
+ui-debug.log
+storage-debug.log

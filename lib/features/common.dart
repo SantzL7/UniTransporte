@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../core/config.dart';
 import '../data/controller.dart';
 import '../data/models.dart';
 import 'auth.dart';
@@ -167,12 +168,15 @@ class ProfileView extends ConsumerWidget {
                     'Armazenados em área privada. Somente o titular e a equipe '
                     'de revisão acessam.',
               ),
-              const InfoLine(
+              InfoLine(
                 icon: Icons.verified_user_outlined,
                 label: 'Permissões',
-                value:
-                    'Validadas no backend local a cada operação, não apenas na '
-                    'interface.',
+                value: useFirebase
+                    ? 'Validadas pelo backend a cada operação. Login pelo '
+                          'Firebase Auth e dados no Cloud Firestore, '
+                          'sincronizados em tempo real.'
+                    : 'Validadas no backend local a cada operação, não apenas '
+                          'na interface.',
               ),
               const SizedBox(height: 12),
               OutlinedButton.icon(
@@ -185,12 +189,45 @@ class ProfileView extends ConsumerWidget {
                     destructive: true,
                   );
                   if (confirmed) {
-                    ref.read(appControllerProvider.notifier).signOut();
+                    await ref.read(appControllerProvider.notifier).signOut();
                   }
                 },
                 icon: const Icon(Icons.logout),
                 label: const Text('Sair da conta'),
               ),
+              if (demoMode && user.role == UserRole.admin) ...[
+                const SizedBox(height: 8),
+                OutlinedButton.icon(
+                  onPressed: () async {
+                    final confirmed = await confirmAction(
+                      context,
+                      title: 'Restaurar demonstração',
+                      message:
+                          'Recria os dados fictícios com as viagens de hoje. '
+                          'Cadastros, confirmações e chamadas feitos na '
+                          'demonstração serão apagados em todos os aparelhos.',
+                      confirmLabel: 'Restaurar',
+                      destructive: true,
+                    );
+                    if (!confirmed || !context.mounted) return;
+                    try {
+                      await ref
+                          .read(appControllerProvider.notifier)
+                          .resetDemo();
+                      if (context.mounted) {
+                        showSuccessSnack(
+                          context,
+                          'Dados de demonstração restaurados.',
+                        );
+                      }
+                    } on Object catch (error) {
+                      if (context.mounted) showErrorSnack(context, error);
+                    }
+                  },
+                  icon: const Icon(Icons.restart_alt),
+                  label: const Text('Restaurar dados de demonstração'),
+                ),
+              ],
             ],
           ),
         ),
@@ -198,8 +235,9 @@ class ProfileView extends ConsumerWidget {
         SectionCard(
           title: 'Sobre o UniTransporte',
           child: Text(
-            'Versão 1.0.0 · Flutter + Riverpod + go_router · backend local '
-            'com contrato documentado em docs/CONTRATO.md. Dados fictícios de '
+            'Versão 1.0.0 · Flutter + Riverpod + go_router · '
+            '${useFirebase ? 'Firebase Auth, Cloud Firestore (tempo real) e Cloud Storage' : 'armazenamento local'}'
+            ' · contrato em docs/CONTRATO.md. Dados fictícios de '
             'demonstração, sem informações pessoais reais.',
             style: Theme.of(context).textTheme.bodySmall?.copyWith(
               color: Theme.of(context).colorScheme.onSurfaceVariant,

@@ -8,9 +8,13 @@ abstract class LocalStore {
   Future<String?> load();
   Future<void> save(String value);
   Future<void> clear();
+
+  /// Estado completo gravado por outro aparelho (tempo real). Stores locais
+  /// não têm outra fonte de escrita e nunca emitem.
+  Stream<String> get remoteChanges => const Stream.empty();
 }
 
-class MemoryStore implements LocalStore {
+class MemoryStore extends LocalStore {
   String? _value;
 
   @override
@@ -23,7 +27,7 @@ class MemoryStore implements LocalStore {
   Future<void> clear() async => _value = null;
 }
 
-class PrefsStore implements LocalStore {
+class PrefsStore extends LocalStore {
   PrefsStore(this._prefs);
 
   static const storageKey = 'unitransporte.local.v1';

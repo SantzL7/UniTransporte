@@ -1,0 +1,27 @@
+rules_version = '2';
+
+// Regras do Cloud Firestore do UniTransporte.
+//
+// - Ler exige sessão no Firebase Auth. Sem login, o app usa uma sessão
+//   anônima, que só lê (lista de faculdades no cadastro, contas de teste).
+// - Gravar exige conta com e-mail e senha (estudante, motorista ou admin).
+// - As regras de negócio (perfil, status, faculdade, prazo, chamada) são
+//   validadas pelo backend do app antes de cada gravação. O próximo passo é
+//   levá-las para Cloud Functions, como descrito em docs/CONTRATO.md.
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function hasAccount() {
+      return signedIn()
+        && request.auth.token.firebase.sign_in_provider != 'anonymous';
+    }
+
+    match /{collection}/{id} {
+      allow read: if signedIn();
+      allow write: if hasAccount();
+    }
+  }
+}

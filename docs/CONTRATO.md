@@ -111,3 +111,23 @@ As telas capturam `AppException` e mostram `message` num `SnackBar` (`showErrorS
 3. regrava o estado no formato novo.
 - Os dados de demonstração (`lib/data/seed.dart`) são fictícios. As senhas de demonstração existem só para o ambiente local.
 - O primeiro administrador vem do seed (`user-admin`). Em produção, ele deve ser criado por um procedimento privilegiado, como um script com credencial de serviço, nunca pelo cadastro público.
+
+## 9. Implementação com Firebase (`BACKEND=firebase`)
+
+| Peça | Implementação | Arquivo |
+| --- | --- | --- |
+| Identidade | Firebase Auth (e-mail e senha). O perfil é localizado pelo e-mail autenticado (`accountForEmail`). Sem login, a sessão é anônima e só lê. Contas novas são criadas numa segunda instância do Firebase, para o admin não perder a sessão ao cadastrar um motorista. | `lib/data/firebase/firebase_auth_gateway.dart` |
+| Banco | Cloud Firestore. Cada entidade do `AppData` é um documento em `{coleção}/{id}`, com `_order`, `_writer` e `_updatedAt` para a sincronização. `meta/estado` guarda a versão do formato. Grava só as diferenças, em lotes de até 450 operações. `passwordSalt` e `passwordHash` são gravados vazios. | `lib/data/firebase/firestore_store.dart` |
+| Tempo real | Um listener por coleção. Uma alteração de outro aparelho recompõe o estado, `LocalBackend.changes` emite e as telas são reconstruídas. | idem |
+| Documentos | Cloud Storage em `documentos/{id}`, até 2 MB. | `lib/data/firebase/storage_document_store.dart` |
+| Regras | Firestore: leitura com qualquer sessão; escrita só com conta de e-mail e senha. Storage: leitura e escrita só com conta de e-mail e senha. | `firestore.rules`, `storage.rules` |
+
+Fluxo de cadastro: `registerStudent(dryRun: true)` valida → o Auth cria a credencial → o app entra com ela → `registerStudent` grava. Se a gravação falhar, a credencial é descartada. O motorista segue o mesmo fluxo com `createDriver(dryRun: true)`.
+
+Erros: as falhas do Auth viram `AppException` (`auth`, `email-in-use`, `validation`, `unavailable`). As falhas de gravação no Firestore ou no Storage chegam por `LocalBackend.persistErrors` e aparecem num `SnackBar` em qualquer tela.
+
+Limitações conhecidas, que são os próximos passos:
+
+1. As regras de negócio rodam no app. O Firestore só garante que quem grava tem conta. O destino são Cloud Functions com as operações da seção 4.
+2. Gravações simultâneas de dois aparelhos no mesmo documento seguem "a última vale". No mesmo aparelho, a unicidade (`tripId`, `studentId`) continua garantida pela seção 5.
+

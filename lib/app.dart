@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -5,6 +7,7 @@ import 'package:go_router/go_router.dart';
 import 'core/theme.dart';
 import 'data/controller.dart';
 import 'data/models.dart';
+import 'data/store.dart';
 import 'features/admin.dart';
 import 'features/admin_management.dart';
 import 'features/auth.dart';
@@ -24,12 +27,50 @@ final GoRouter appRouter = GoRouter(
   ],
 );
 
-class UniTransporteApp extends StatelessWidget {
+/// Permite avisar falhas de gravação fora de uma tela específica.
+final GlobalKey<ScaffoldMessengerState> appMessengerKey = GlobalKey();
+
+class UniTransporteApp extends ConsumerStatefulWidget {
   const UniTransporteApp({super.key});
+
+  @override
+  ConsumerState<UniTransporteApp> createState() => _UniTransporteAppState();
+}
+
+class _UniTransporteAppState extends ConsumerState<UniTransporteApp> {
+  StreamSubscription<Object>? _persistErrors;
+
+  @override
+  void initState() {
+    super.initState();
+    _persistErrors = ref
+        .read(appControllerProvider)
+        .persistErrors
+        .listen(
+          (error) => appMessengerKey.currentState?.showSnackBar(
+            SnackBar(
+              content: Text(
+                error is AppException
+                    ? error.message
+                    : 'Não foi possível salvar a última alteração no '
+                          'servidor. Verifique a conexão e tente de novo.',
+              ),
+              backgroundColor: Colors.red.shade800,
+            ),
+          ),
+        );
+  }
+
+  @override
+  void dispose() {
+    _persistErrors?.cancel();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
     return MaterialApp.router(
+      scaffoldMessengerKey: appMessengerKey,
       title: 'UniTransporte',
       debugShowCheckedModeBanner: false,
       theme: buildAppTheme(),
