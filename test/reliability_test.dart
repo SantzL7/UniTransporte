@@ -40,6 +40,35 @@ class _GuardedDocuments extends MemoryDocumentStore {
 }
 
 void main() {
+  test(
+    'dois aparelhos com o mesmo relógio criam identificadores distintos',
+    () {
+      LocalBackend repository() => LocalBackend(
+        data: buildSeed(_now),
+        store: MemoryStore(),
+        clock: FixedClock(_now),
+        requireDocuments: false,
+      );
+      final first = repository();
+      final second = repository();
+      addTearDown(first.dispose);
+      addTearDown(second.dispose);
+      UserAccount register(LocalBackend backend, String email) =>
+          backend.registerStudent(
+            name: 'Pessoa Teste',
+            email: email,
+            phone: '75999999999',
+            password: 'senha123',
+            collegeId: 'college-aurora',
+            documents: const [],
+          );
+      expect(
+        register(first, 'primeiro@example.com').id,
+        isNot(register(second, 'segundo@example.com').id),
+      );
+    },
+  );
+
   group('Persistência de documentos', () {
     test(
       'metadados são confirmados antes dos arquivos e falha pode ser retomada',

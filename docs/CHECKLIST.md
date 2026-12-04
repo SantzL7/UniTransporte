@@ -23,7 +23,7 @@ Atualização de 03/12/2026. Os itens abaixo distinguem **implementação**, **v
 - [x] 52/52 testes Node de Firestore/Storage aprovados localmente, com casos permitidos e negados.
 - [x] Quatro testes Node das ferramentas de cobertura/configuração de release aprovados.
 - [x] Carga ampliada: 100 usuários fictícios, oito viagens, dez ciclos, níveis 10/50/100 concorrentes; 9.000/9.000 operações, zero falhas e contadores finais zero. Relatório original em `evidencias/`.
-- [x] Verificação local: `flutter analyze` sem problemas, formatação sem alterações e 114 testes Flutter aprovados, um opt-in ignorado. Cobertura medida: 4.134/6.955 linhas (59,44%), em [evidencias/cobertura-2026-12-03.md](evidencias/cobertura-2026-12-03.md).
+- [x] Verificação local: `flutter analyze` sem problemas, formatação sem alterações e 116 testes Flutter aprovados, um opt-in ignorado. Cobertura medida: 4.141/6.964 linhas (59,46%), em [evidencias/cobertura-2026-12-03.md](evidencias/cobertura-2026-12-03.md).
 - [ ] Confirmar que a execução Actions do commit publicado está verde; a configuração do workflow não é uma execução.
 
 ## Antes de apresentar

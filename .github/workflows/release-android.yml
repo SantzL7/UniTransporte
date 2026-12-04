@@ -67,6 +67,7 @@ jobs:
       - name: Verificar regras e carga em emuladores
         run: |
           npm ci --prefix test/firestore_rules
+          npm audit --prefix test/firestore_rules --audit-level=high
           npm install --global firebase-tools@14.9.0
           node --test scripts/tooling.test.mjs
           firebase emulators:exec --project demo-unitransporte --only auth,firestore,storage "node scripts/emulator-checks.mjs"

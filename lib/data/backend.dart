@@ -52,12 +52,12 @@ class LocalBackend implements TransportRepository {
   /// Conteúdo privado dos comprovantes (fora do estado principal).
   @override
   final DocumentStore documentStore;
-  int _sequence = 0;
+  final Random _ids = Random.secure();
 
   static final RegExp _emailPattern = RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$');
 
   String _newId(String prefix) =>
-      '$prefix-${clock.nowUtc().microsecondsSinceEpoch}-${_sequence++}';
+      '$prefix-${base64UrlEncode(List<int>.generate(16, (_) => _ids.nextInt(256))).replaceAll('=', '')}';
 
   final StreamController<void> _changes = StreamController.broadcast();
   final StreamController<Object> _persistErrors = StreamController.broadcast();

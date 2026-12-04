@@ -74,6 +74,7 @@ jobs:
       - name: Dependências dos testes e CLI fixada
         run: |
           npm ci --prefix test/firestore_rules
+          npm audit --prefix test/firestore_rules --audit-level=high
           npm install --global firebase-tools@14.9.0
       - name: Verificar scripts sem dependências de serviço
         run: node --test scripts/tooling.test.mjs

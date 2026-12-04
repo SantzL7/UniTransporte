@@ -180,6 +180,14 @@ class AppController extends ChangeNotifier {
   Future<T> _singleFlight<T>(Object key, Future<T> Function() operation) {
     final existing = _inFlightCommands[key];
     if (existing != null) return existing.then((value) => value as T);
+    if (_inFlightCommands.isNotEmpty) {
+      return Future.error(
+        const AppException(
+          'Aguarde a operação em andamento antes de iniciar outra.',
+          code: 'operation-in-progress',
+        ),
+      );
+    }
     final completion = Completer<T>();
     _inFlightCommands[key] = completion.future;
     Future<T>.sync(operation).then(
@@ -286,6 +294,7 @@ class AppController extends ChangeNotifier {
   }
 
   Future<void> signIn(String email, String password) => _saving(() async {
+    _requireConfirmedIdentity();
     final UserAccount user;
     if (auth.isLocal) {
       user = backend.authenticate(email, password);
@@ -307,6 +316,7 @@ class AppController extends ChangeNotifier {
   });
 
   Future<void> signInWithGoogle() => _saving(() async {
+    _requireConfirmedIdentity();
     await auth.signInWithGoogle();
     try {
       await backend.reloadFromStore();
@@ -360,9 +370,18 @@ class AppController extends ChangeNotifier {
     }
     backend.store.assumeAdministrator();
     final admin = backend.bootstrapFirstAdmin(email: email, authUid: uid);
-    await backend.flush();
+    await backend.flush(throwOnError: true);
     await backend.reloadFromStore();
     return backend.accountForEmail(admin.email);
+  }
+
+  void _requireConfirmedIdentity() {
+    if (_unconfirmed != null) {
+      throw const AppException(
+        'Confirme as alterações pendentes antes de trocar de conta.',
+        code: 'pending-sync',
+      );
+    }
   }
 
   Future<void> signOut() async {
@@ -557,38 +576,41 @@ class AppController extends ChangeNotifier {
     required String currentPassword,
     required String newPassword,
     Object? operationKey,
-  }) async {
-    final user = currentUser;
-    if (user == null) {
-      throw const AppException('Sessão encerrada.', code: 'unauthenticated');
-    }
-    final key = operationKey ?? 'password:${user.id}';
-    if (_unconfirmed?.key == key || _recovered.containsKey(key)) {
-      await mutateAndPersist<void>(() {}, operationKey: key);
-      return;
-    }
-    PasswordPolicy.validateNewPassword(newPassword);
-    if (auth.isLocal) {
+  }) => _singleFlight(
+    operationKey ?? 'password-change:${currentUser?.id}',
+    () => _saving(() async {
+      final user = currentUser;
+      if (user == null) {
+        throw const AppException('Sessão encerrada.', code: 'unauthenticated');
+      }
+      final key = operationKey ?? 'password:${user.id}';
+      if (_unconfirmed?.key == key || _recovered.containsKey(key)) {
+        await mutateAndPersist<void>(() {}, operationKey: key);
+        return;
+      }
+      PasswordPolicy.validateNewPassword(newPassword);
+      if (auth.isLocal) {
+        await mutateAndPersist(
+          () => backend.changePassword(
+            userId: user.id,
+            currentPassword: currentPassword,
+            newPassword: newPassword,
+          ),
+          operationKey: key,
+        );
+        return;
+      }
+      await auth.changePassword(
+        email: user.email,
+        currentPassword: currentPassword,
+        newPassword: newPassword,
+      );
       await mutateAndPersist(
-        () => backend.changePassword(
-          userId: user.id,
-          currentPassword: currentPassword,
-          newPassword: newPassword,
-        ),
+        () => backend.markPasswordChanged(user.id),
         operationKey: key,
       );
-      return;
-    }
-    await auth.changePassword(
-      email: user.email,
-      currentPassword: currentPassword,
-      newPassword: newPassword,
-    );
-    await mutateAndPersist(
-      () => backend.markPasswordChanged(user.id),
-      operationKey: key,
-    );
-  }
+    }),
+  );
 
   /// Administração atende o pedido de exclusão de dados (LGPD).
   Future<void> completeDataDeletion(String userId) async {

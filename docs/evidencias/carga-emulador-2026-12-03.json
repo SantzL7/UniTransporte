@@ -1,7 +1,8 @@
 {
-  "startedAt": "2026-12-03T23:33:06.281Z",
-  "finishedAt": "2026-12-03T23:33:23.106Z",
-  "commit": "795cfde3ac413778950b62750a0870a99f29293e",
+  "startedAt": "2026-12-04T00:31:22.253Z",
+  "finishedAt": "2026-12-04T00:31:37.053Z",
+  "commit": "6ad362e4517c3dcb89492f35cbcb7c3a6e8aee7b",
+  "rulesSha256": "9102a88f52b33a66cb53b1c83220c11996542db3c341d6855bfc0db68990153a",
   "environment": {
     "target": "Firestore Emulator",
     "project": "demo-unitransporte-load",
@@ -9,7 +10,12 @@
     "node": "v24.22.3",
     "platform": "win32 10.0.26300",
     "logicalCpus": 24,
-    "totalMemoryBytes": 34081787904
+    "totalMemoryBytes": 34081787904,
+    "testDependencies": {
+      "firebase": "11.10.0",
+      "@firebase/rules-unit-testing": "4.0.1",
+      "@grpc/grpc-js": "1.13.6"
+    }
   },
   "workload": {
     "users": 100,
@@ -34,31 +40,31 @@
       "success": 3000,
       "failed": 0,
       "errorRatePercent": 0,
-      "durationSeconds": 6.913,
-      "successfulOperationsPerSecond": 433.984,
+      "durationSeconds": 6.088,
+      "successfulOperationsPerSecond": 492.747,
       "latencyMs": {
-        "p50": 18.896,
-        "p95": 51.588,
-        "p99": 94.787,
-        "max": 344.325
+        "p50": 17.348,
+        "p95": 41.754,
+        "p99": 77.283,
+        "max": 225.122
       },
       "byOperation": {
         "read": {
           "count": 1000,
-          "p95": 32.364
+          "p95": 32.906
         },
         "confirm": {
           "count": 1000,
-          "p95": 56.764
+          "p95": 41.699
         },
         "cancel": {
           "count": 1000,
-          "p95": 57.094
+          "p95": 44.585
         }
       },
-      "hostCpuAveragePercent": 62.965,
-      "hostFreeMemoryBytesAfter": 10433044480,
-      "nodeRssBytesAfter": 314826752,
+      "hostCpuAveragePercent": 46.086,
+      "hostFreeMemoryBytesAfter": 17809887232,
+      "nodeRssBytesAfter": 309927936,
       "invariants": {
         "finalCounters": [
           0,
@@ -82,31 +88,31 @@
       "success": 3000,
       "failed": 0,
       "errorRatePercent": 0,
-      "durationSeconds": 4.967,
-      "successfulOperationsPerSecond": 603.933,
+      "durationSeconds": 4.309,
+      "successfulOperationsPerSecond": 696.278,
       "latencyMs": {
-        "p50": 87.394,
-        "p95": 183.005,
-        "p99": 238.487,
-        "max": 343.463
+        "p50": 75.359,
+        "p95": 156.852,
+        "p99": 209.138,
+        "max": 288.785
       },
       "byOperation": {
         "read": {
           "count": 1000,
-          "p95": 20.685
+          "p95": 16.126
         },
         "confirm": {
           "count": 1000,
-          "p95": 191.109
+          "p95": 162.189
         },
         "cancel": {
           "count": 1000,
-          "p95": 202.896
+          "p95": 174.943
         }
       },
-      "hostCpuAveragePercent": 60.066,
-      "hostFreeMemoryBytesAfter": 9820721152,
-      "nodeRssBytesAfter": 369111040,
+      "hostCpuAveragePercent": 49.846,
+      "hostFreeMemoryBytesAfter": 17195667456,
+      "nodeRssBytesAfter": 341975040,
       "invariants": {
         "finalCounters": [
           0,
@@ -130,31 +136,31 @@
       "success": 3000,
       "failed": 0,
       "errorRatePercent": 0,
-      "durationSeconds": 3.9,
-      "successfulOperationsPerSecond": 769.209,
+      "durationSeconds": 3.437,
+      "successfulOperationsPerSecond": 872.747,
       "latencyMs": {
-        "p50": 109.165,
-        "p95": 299.835,
-        "p99": 365.725,
-        "max": 480.629
+        "p50": 91.972,
+        "p95": 261.699,
+        "p99": 333.908,
+        "max": 422.78
       },
       "byOperation": {
         "read": {
           "count": 1000,
-          "p95": 72.407
+          "p95": 48.907
         },
         "confirm": {
           "count": 1000,
-          "p95": 306.978
+          "p95": 272.979
         },
         "cancel": {
           "count": 1000,
-          "p95": 322.806
+          "p95": 279.338
         }
       },
-      "hostCpuAveragePercent": 43.119,
-      "hostFreeMemoryBytesAfter": 9268031488,
-      "nodeRssBytesAfter": 374104064,
+      "hostCpuAveragePercent": 34.856,
+      "hostFreeMemoryBytesAfter": 16684388352,
+      "nodeRssBytesAfter": 379740160,
       "invariants": {
         "finalCounters": [
           0,

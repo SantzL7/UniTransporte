@@ -1,6 +1,6 @@
 # Cobertura medida
 
-Linhas exercitadas: **4134/6955 (59.44%)**.
+Linhas exercitadas: **4141/6964 (59.46%)**.
 
 Resultado de `flutter test --coverage`. Não representa teste de integração, cobertura de regras ou qualidade dos asserts. Não foi definido um percentual mínimo sem referência no barema fornecido.
 
@@ -18,7 +18,7 @@ Resultado de `flutter test --coverage`. Não representa teste de integração, c
 | lib\data\document_store_platform_io.dart | 0 | 17 |
 | lib\core\telemetry.dart | 6 | 8 |
 | lib\data\auth_gateway.dart | 11 | 22 |
-| lib\data\controller.dart | 246 | 314 |
+| lib\data\controller.dart | 253 | 323 |
 | lib\data\firebase\firebase_telemetry.dart | 7 | 45 |
 | lib\data\firebase\firestore_store.dart | 0 | 466 |
 | lib\data\firebase\storage_document_store.dart | 0 | 14 |

@@ -535,6 +535,45 @@ void main() {
 
   group('Consentimento opcional e ciclo de vida', () {
     test(
+      'gravação pendente impede trocar identidade por senha ou Google',
+      () async {
+        final f = await _fixture();
+        f.store.writeError = const AppException('Gravação recusada.');
+        await expectLater(
+          f.controller.mutateAndPersist(
+            () => f.backend.saveCollege(
+              adminId: 'user-admin',
+              name: 'Faculdade Pendente',
+              city: 'Ipirá',
+              active: true,
+            ),
+            operationKey: Object(),
+          ),
+          throwsA(isA<AppException>()),
+        );
+        final pending = throwsA(
+          isA<AppException>().having(
+            (error) => error.code,
+            'code',
+            'pending-sync',
+          ),
+        );
+        await expectLater(
+          f.controller.signIn(_mariaEmail, 'estudante123'),
+          pending,
+        );
+        expect(f.auth.currentEmail, _adminEmail);
+
+        f.auth.googleEmail = _mariaEmail;
+        await expectLater(f.controller.signInWithGoogle(), pending);
+        expect(f.auth.google, isFalse);
+        expect(f.auth.currentEmail, _adminEmail);
+        expect(f.controller.currentUser?.email, _adminEmail);
+        expect(f.controller.hasUnconfirmedChanges, isTrue);
+      },
+    );
+
+    test(
       'sessão com gravação pendente só sai após recuperar a alteração',
       () async {
         final f = await _fixture();
