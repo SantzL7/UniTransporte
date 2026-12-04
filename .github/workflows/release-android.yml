@@ -35,11 +35,13 @@ jobs:
     environment: android-release
     timeout-minutes: 40
     env:
-      ANDROID_KEYSTORE_PATH: ${{ runner.temp }}/unitransporte-release.jks
       RELEASE_BACKEND: ${{ inputs.backend }}
       RELEASE_VERSION: ${{ inputs.version }}
       RELEASE_BUILD_NUMBER: ${{ inputs.build_number }}
     steps:
+      - name: Preparar caminho temporário da assinatura
+        shell: bash
+        run: printf 'ANDROID_KEYSTORE_PATH=%s\n' "$RUNNER_TEMP/unitransporte-release.jks" >> "$GITHUB_ENV"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
