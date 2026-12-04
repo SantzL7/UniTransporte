@@ -8,6 +8,14 @@ Há três perfis, cada um com sua navegação:
 - **Motorista:** viagens atribuídas, rota e horários, lista de confirmados e chamada (presente/falta).
 - **Administrador:** painel de pendências, aprovação ou rejeição com motivo, gestão de faculdades, ônibus, motoristas, rotas, viagens e avisos, frequência e auditoria.
 
+## Equipe
+
+- Guilherme Fernandes de Souza Serra
+- Matheus da Silva Santos
+- Ulysses Ró São Paulo Santos Silva
+
+O registro de contribuições está em [docs/CONTRIBUICOES.md](docs/CONTRIBUICOES.md).
+
 ## Arquitetura
 
 | Camada | Local |
