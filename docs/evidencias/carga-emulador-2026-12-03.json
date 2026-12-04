@@ -1,0 +1,174 @@
+{
+  "startedAt": "2026-12-03T23:33:06.281Z",
+  "finishedAt": "2026-12-03T23:33:23.106Z",
+  "commit": "795cfde3ac413778950b62750a0870a99f29293e",
+  "environment": {
+    "target": "Firestore Emulator",
+    "project": "demo-unitransporte-load",
+    "host": "127.0.0.1:8080",
+    "node": "v24.22.3",
+    "platform": "win32 10.0.26300",
+    "logicalCpus": 24,
+    "totalMemoryBytes": 34081787904
+  },
+  "workload": {
+    "users": 100,
+    "cycles": 10,
+    "tripCount": 8,
+    "operationsPerCycle": "1 leitura de viagem + 1 lote de confirmação + 1 lote de cancelamento; cada lote grava confirmação, contador e auditoria",
+    "includesAuthProvider": false,
+    "includesFlutterUI": false
+  },
+  "limits": [
+    "Emulador local não mede capacidade, quotas, faturamento ou saturação do serviço Cloud Firestore.",
+    "CPU e memória são do computador/gerador; não isolam o processo Java do emulador.",
+    "Não mede rede móvel, OAuth, cold start, ANR ou fluidez do Android.",
+    "Hipóteses do plano são sintéticas e precisam de validação com a instituição."
+  ],
+  "stages": [
+    {
+      "concurrency": 10,
+      "users": 100,
+      "cycles": 10,
+      "attempted": 3000,
+      "success": 3000,
+      "failed": 0,
+      "errorRatePercent": 0,
+      "durationSeconds": 6.913,
+      "successfulOperationsPerSecond": 433.984,
+      "latencyMs": {
+        "p50": 18.896,
+        "p95": 51.588,
+        "p99": 94.787,
+        "max": 344.325
+      },
+      "byOperation": {
+        "read": {
+          "count": 1000,
+          "p95": 32.364
+        },
+        "confirm": {
+          "count": 1000,
+          "p95": 56.764
+        },
+        "cancel": {
+          "count": 1000,
+          "p95": 57.094
+        }
+      },
+      "hostCpuAveragePercent": 62.965,
+      "hostFreeMemoryBytesAfter": 10433044480,
+      "nodeRssBytesAfter": 314826752,
+      "invariants": {
+        "finalCounters": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "allCountersZero": true
+      },
+      "errors": []
+    },
+    {
+      "concurrency": 50,
+      "users": 100,
+      "cycles": 10,
+      "attempted": 3000,
+      "success": 3000,
+      "failed": 0,
+      "errorRatePercent": 0,
+      "durationSeconds": 4.967,
+      "successfulOperationsPerSecond": 603.933,
+      "latencyMs": {
+        "p50": 87.394,
+        "p95": 183.005,
+        "p99": 238.487,
+        "max": 343.463
+      },
+      "byOperation": {
+        "read": {
+          "count": 1000,
+          "p95": 20.685
+        },
+        "confirm": {
+          "count": 1000,
+          "p95": 191.109
+        },
+        "cancel": {
+          "count": 1000,
+          "p95": 202.896
+        }
+      },
+      "hostCpuAveragePercent": 60.066,
+      "hostFreeMemoryBytesAfter": 9820721152,
+      "nodeRssBytesAfter": 369111040,
+      "invariants": {
+        "finalCounters": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "allCountersZero": true
+      },
+      "errors": []
+    },
+    {
+      "concurrency": 100,
+      "users": 100,
+      "cycles": 10,
+      "attempted": 3000,
+      "success": 3000,
+      "failed": 0,
+      "errorRatePercent": 0,
+      "durationSeconds": 3.9,
+      "successfulOperationsPerSecond": 769.209,
+      "latencyMs": {
+        "p50": 109.165,
+        "p95": 299.835,
+        "p99": 365.725,
+        "max": 480.629
+      },
+      "byOperation": {
+        "read": {
+          "count": 1000,
+          "p95": 72.407
+        },
+        "confirm": {
+          "count": 1000,
+          "p95": 306.978
+        },
+        "cancel": {
+          "count": 1000,
+          "p95": 322.806
+        }
+      },
+      "hostCpuAveragePercent": 43.119,
+      "hostFreeMemoryBytesAfter": 9268031488,
+      "nodeRssBytesAfter": 374104064,
+      "invariants": {
+        "finalCounters": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "allCountersZero": true
+      },
+      "errors": []
+    }
+  ]
+}

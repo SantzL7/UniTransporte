@@ -1,9 +1,20 @@
-import 'backend.dart';
+import 'transport_repository.dart';
 import 'store.dart';
 
 /// Provedor de identidade. Valida credenciais e cria contas; o perfil, o
 /// status e as permissões continuam no backend.
 abstract class AuthGateway {
+  bool get supportsGoogleSignIn => false;
+  bool get usesGoogleIdentity => false;
+  Future<void> signInWithGoogle() async => throw const AppException(
+    'Login Google indisponível nesta configuração.',
+    code: 'unavailable',
+  );
+  Future<void> reauthenticateGoogle() async => throw const AppException(
+    'Reautenticação Google indisponível.',
+    code: 'unavailable',
+  );
+
   /// Valida e-mail e senha. Lança [AppException] (`auth`) se inválidos.
   Future<void> signIn(String email, String password);
 
@@ -54,11 +65,11 @@ abstract class AuthGateway {
   bool get isLocal;
 }
 
-/// Sem provedor externo: a senha é conferida pelo [LocalBackend].
-class LocalAuthGateway implements AuthGateway {
+/// Sem provedor externo: a senha é conferida pelo [TransportRepository].
+class LocalAuthGateway extends AuthGateway {
   LocalAuthGateway(this.backend);
 
-  final LocalBackend backend;
+  final TransportRepository backend;
 
   @override
   bool get isLocal => true;
@@ -82,7 +93,7 @@ class LocalAuthGateway implements AuthGateway {
   @override
   Future<void> signOut() async {}
 
-  /// No modo local a troca é feita pelo [LocalBackend.changePassword].
+  /// No modo local a troca é feita pelo [TransportRepository.changePassword].
   @override
   Future<void> changePassword({
     required String email,

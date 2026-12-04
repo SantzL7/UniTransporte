@@ -1,5 +1,3 @@
-import 'dart:async';
-
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -7,7 +5,6 @@ import 'package:go_router/go_router.dart';
 import 'core/theme.dart';
 import 'data/controller.dart';
 import 'data/models.dart';
-import 'data/store.dart';
 import 'features/admin.dart';
 import 'features/admin_management.dart';
 import 'features/auth.dart';
@@ -31,51 +28,19 @@ final GoRouter appRouter = GoRouter(
 /// Permite avisar falhas de gravação fora de uma tela específica.
 final GlobalKey<ScaffoldMessengerState> appMessengerKey = GlobalKey();
 
-class UniTransporteApp extends ConsumerStatefulWidget {
+class UniTransporteApp extends ConsumerWidget {
   const UniTransporteApp({super.key});
 
   @override
-  ConsumerState<UniTransporteApp> createState() => _UniTransporteAppState();
-}
-
-class _UniTransporteAppState extends ConsumerState<UniTransporteApp> {
-  StreamSubscription<Object>? _persistErrors;
-
-  @override
-  void initState() {
-    super.initState();
-    _persistErrors = ref
-        .read(appControllerProvider)
-        .persistErrors
-        .listen(
-          (error) => appMessengerKey.currentState?.showSnackBar(
-            SnackBar(
-              content: Text(
-                error is AppException
-                    ? error.message
-                    : 'Não foi possível salvar a última alteração no '
-                          'servidor. Verifique a conexão e tente de novo.',
-              ),
-              backgroundColor: Colors.red.shade800,
-            ),
-          ),
-        );
-  }
-
-  @override
-  void dispose() {
-    _persistErrors?.cancel();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     return MaterialApp.router(
       scaffoldMessengerKey: appMessengerKey,
       title: 'UniTransporte',
       debugShowCheckedModeBanner: false,
       theme: buildAppTheme(),
       routerConfig: appRouter,
+      builder: (context, child) =>
+          PersistenceBoundary(child: child ?? const SizedBox.shrink()),
       locale: const Locale('pt', 'BR'),
       supportedLocales: const [Locale('pt', 'BR')],
       localizationsDelegates: GlobalMaterialLocalizations.delegates,
@@ -96,20 +61,21 @@ class AuthGate extends ConsumerWidget {
   }
 }
 
-class AppShell extends StatefulWidget {
+class AppShell extends ConsumerStatefulWidget {
   const AppShell({super.key, required this.user});
 
   final UserAccount user;
 
   @override
-  State<AppShell> createState() => _AppShellState();
+  ConsumerState<AppShell> createState() => _AppShellState();
 }
 
-class _AppShellState extends State<AppShell> {
+class _AppShellState extends ConsumerState<AppShell> {
   int _index = 0;
 
   @override
   Widget build(BuildContext context) {
+    final controller = ref.watch(appControllerProvider);
     final pages = _pagesFor(widget.user.role);
     final destinations = _destinationsFor(widget.user.role);
     if (_index >= pages.length) _index = 0;
@@ -126,6 +92,19 @@ class _AppShellState extends State<AppShell> {
           ],
         ),
         actions: [
+          IconButton(
+            tooltip: 'Atualizar dados',
+            icon: const Icon(Icons.refresh),
+            onPressed: controller.isRefreshing || controller.pendingWrites
+                ? null
+                : () async {
+                    try {
+                      await controller.refreshData();
+                    } on Object catch (error) {
+                      if (context.mounted) showErrorSnack(context, error);
+                    }
+                  },
+          ),
           IconButton(
             tooltip: 'Como usar',
             icon: const Icon(Icons.help_outline),

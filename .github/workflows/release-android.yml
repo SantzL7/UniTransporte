@@ -1,0 +1,150 @@
+name: Preparar release Android assinada
+
+# Gera artefatos para revisão. Publicar uma GitHub Release é uma etapa separada.
+on:
+  workflow_dispatch:
+    inputs:
+      backend:
+        description: Ambiente do APK
+        type: choice
+        options: [demo, cloud]
+        default: demo
+      version:
+        description: Versão semântica (ex. 1.2.0)
+        required: true
+        type: string
+      build_number:
+        description: Código Android inteiro crescente
+        required: true
+        type: string
+      publish:
+        description: Publicar APK/AAB em uma nova GitHub Release após validar assinatura
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    environment: android-release
+    timeout-minutes: 40
+    env:
+      ANDROID_KEYSTORE_PATH: ${{ runner.temp }}/unitransporte-release.jks
+      RELEASE_BACKEND: ${{ inputs.backend }}
+      RELEASE_VERSION: ${{ inputs.version }}
+      RELEASE_BUILD_NUMBER: ${{ inputs.build_number }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
+        with:
+          channel: stable
+          flutter-version: 3.50.0
+          cache: true
+      - name: Dependências e verificações
+        run: |
+          flutter pub get
+          dart format --output=none --set-exit-if-changed lib test
+          flutter analyze
+          flutter test --coverage
+          node scripts/coverage-summary.mjs coverage/lcov.info
+      - name: Verificar regras e carga em emuladores
+        run: |
+          npm ci --prefix test/firestore_rules
+          npm install --global firebase-tools@14.9.0
+          node --test scripts/tooling.test.mjs
+          firebase emulators:exec --project demo-unitransporte --only auth,firestore,storage "node scripts/emulator-checks.mjs"
+      - name: Validar configuração e preparar chave após as verificações
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          FIREBASE_CLOUD_CONFIG: ${{ secrets.FIREBASE_CLOUD_CONFIG }}
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+        run: |
+          node scripts/prepare-release.mjs
+          node scripts/verify-signing.mjs
+      - name: Build assinado e ofuscado
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          config="$RUNNER_TEMP/unitransporte-build.json"
+          flutter build apk --release --obfuscate --split-debug-info=build/symbols/apk --build-name="$RELEASE_VERSION" --build-number="$RELEASE_BUILD_NUMBER" --dart-define-from-file="$config"
+          flutter build appbundle --release --obfuscate --split-debug-info=build/symbols/aab --build-name="$RELEASE_VERSION" --build-number="$RELEASE_BUILD_NUMBER" --dart-define-from-file="$config"
+      - name: Verificar assinatura e registrar hashes
+        shell: bash
+        run: |
+          apksigner=$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -1)
+          "$apksigner" verify --verbose build/app/outputs/flutter-apk/app-release.apk
+          mkdir -p reports/release
+          cp build/app/outputs/flutter-apk/app-release.apk "reports/release/UniTransporte-$RELEASE_BACKEND.apk"
+          cp build/app/outputs/bundle/release/app-release.aab "reports/release/UniTransporte-$RELEASE_BACKEND.aab"
+          (cd reports/release && sha256sum "UniTransporte-$RELEASE_BACKEND.apk" "UniTransporte-$RELEASE_BACKEND.aab" > SHA256SUMS.txt)
+          printf 'commit=%s\nbackend=%s\nversion=%s\nbuild=%s\n' "$GITHUB_SHA" "$RELEASE_BACKEND" "$RELEASE_VERSION" "$RELEASE_BUILD_NUMBER" > reports/release/BUILD.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: unitransporte-${{ inputs.backend }}-${{ inputs.version }}
+          path: |
+            reports/release/
+            coverage/
+          if-no-files-found: error
+          retention-days: 30
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: symbols-${{ inputs.backend }}-${{ inputs.version }}
+          path: build/symbols/
+          if-no-files-found: error
+          retention-days: 90
+      - name: Remover chave e configuração temporárias
+        if: always()
+        shell: bash
+        run: rm -f -- "$ANDROID_KEYSTORE_PATH" "$RUNNER_TEMP/unitransporte-build.json" android/app/google-services.json
+
+  publish:
+    name: Publicar os artefatos já validados
+    if: inputs.publish
+    needs: android
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    env:
+      RELEASE_BACKEND: ${{ inputs.backend }}
+      RELEASE_VERSION: ${{ inputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: unitransporte-${{ inputs.backend }}-${{ inputs.version }}
+          path: .
+      - name: Conferir hashes antes da publicação
+        working-directory: reports/release
+        run: sha256sum --check SHA256SUMS.txt
+      - name: Criar nova GitHub Release sem mover tags nem substituir arquivos
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/publish-release.mjs

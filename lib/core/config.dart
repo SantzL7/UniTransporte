@@ -78,3 +78,10 @@ const String privacyController = String.fromEnvironment(
 /// Contato do encarregado de dados citado no termo. Vem da configuração do
 /// piloto (fora do Git), para o e-mail pessoal não ficar no repositório.
 const String privacyContactEmail = String.fromEnvironment('PRIVACY_CONTACT');
+
+/// Ative somente depois de configurar e testar os serviços no Firebase cloud.
+const bool telemetryConfigured = bool.fromEnvironment('TELEMETRY');
+const bool googleSignInConfigured = bool.fromEnvironment('GOOGLE_SIGN_IN');
+const String googleServerClientId = String.fromEnvironment(
+  'GOOGLE_SERVER_CLIENT_ID',
+);

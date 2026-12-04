@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:intl/date_symbol_data_local.dart';
@@ -26,11 +28,12 @@ Finder _inTrip(String tripId, Finder matching) => find.descendant(
 Future<LocalBackend> _pumpApp(
   WidgetTester tester, {
   Duration later = Duration.zero,
+  LocalStore? store,
 }) async {
   await initializeDateFormatting('pt_BR');
   final backend = LocalBackend(
     data: buildSeed(_seedAt),
-    store: MemoryStore(),
+    store: store ?? MemoryStore(),
     clock: FixedClock(_seedAt.add(later)),
   );
   // O roteador é global: cada teste começa na tela inicial.
@@ -46,6 +49,48 @@ Future<LocalBackend> _pumpApp(
   );
   await tester.pumpAndSettle();
   return backend;
+}
+
+/// Controla a conclusão e a falha do armazenamento sem substituir o controller
+/// nem devolver um estado de interface artificial.
+class _ControlledStore extends MemoryStore {
+  bool failWrites = false;
+  bool failReads = false;
+  Completer<void>? nextWrite;
+  int writes = 0;
+
+  @override
+  Future<void> save(String value) async {
+    writes++;
+    final gate = nextWrite;
+    nextWrite = null;
+    if (gate != null) await gate.future;
+    if (failWrites) {
+      throw const AppException('Gravação recusada no teste.');
+    }
+    await super.save(value);
+  }
+
+  @override
+  Future<String?> load() {
+    if (failReads) {
+      return Future.error(
+        const AppException('Servidor indisponível no teste.'),
+      );
+    }
+    return super.load();
+  }
+}
+
+Future<void> _openNewCollege(WidgetTester tester) async {
+  await _goTo(tester, 'Gestão');
+  await _tap(tester, find.text('Faculdades'));
+  await _tap(tester, find.text('Nova'));
+  await tester.enterText(
+    find.widgetWithText(TextFormField, 'Nome'),
+    'Faculdade de Teste',
+  );
+  await tester.enterText(find.widgetWithText(TextFormField, 'Cidade'), 'Ipirá');
 }
 
 Future<void> _tap(WidgetTester tester, Finder finder) async {
@@ -78,6 +123,133 @@ Future<void> _signIn(WidgetTester tester, String email, String password) async {
 }
 
 void main() {
+  group('Persistência e estados de interface', () {
+    testWidgets('salvar aguarda o armazenamento e bloqueia envio duplicado', (
+      tester,
+    ) async {
+      final store = _ControlledStore();
+      final backend = await _pumpApp(tester, store: store);
+      await _signIn(tester, 'admin@unitransporte.demo', 'admin123');
+      await backend.flush(throwOnError: true);
+      await _openNewCollege(tester);
+      final writesBefore = store.writes;
+      final gate = Completer<void>();
+      store.nextWrite = gate;
+
+      await tester.tap(find.text('Salvar'));
+      await tester.pump();
+
+      expect(find.text('Salvando alteração…'), findsOneWidget);
+      expect(find.text('Faculdade salva.'), findsNothing);
+      expect(find.text('Nova faculdade'), findsOneWidget);
+      expect(
+        tester
+            .widget<FilledButton>(
+              find.ancestor(
+                of: find.text('Salvar'),
+                matching: find.byWidgetPredicate(
+                  (widget) => widget is FilledButton,
+                ),
+              ),
+            )
+            .onPressed,
+        isNull,
+      );
+
+      gate.complete();
+      await tester.pumpAndSettle();
+      expect(find.text('Salvando alteração…'), findsNothing);
+      expect(find.text('Nova faculdade'), findsNothing);
+      expect(find.text('Faculdade salva.'), findsOneWidget);
+      expect(store.writes, writesBefore + 1);
+      expect((await store.load())!, contains('Faculdade de Teste'));
+    });
+
+    testWidgets('falha ao salvar mantém o formulário e não anuncia sucesso', (
+      tester,
+    ) async {
+      tester.platformDispatcher.textScaleFactorTestValue = 2.0;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      final store = _ControlledStore();
+      final backend = await _pumpApp(tester, store: store);
+      await _signIn(tester, 'admin@unitransporte.demo', 'admin123');
+      await backend.flush(throwOnError: true);
+      await _openNewCollege(tester);
+      store.failWrites = true;
+
+      await _tap(tester, find.text('Salvar'));
+
+      expect(find.text('Nova faculdade'), findsOneWidget);
+      expect(find.text('Faculdade salva.'), findsNothing);
+      expect(find.text('Tentar salvar'), findsOneWidget);
+      expect(find.text('Gravação recusada no teste.'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      expect((await store.load())!, isNot(contains('Faculdade de Teste')));
+
+      store.failWrites = false;
+      await _tap(tester, find.text('Salvar'));
+      expect(find.text('Nova faculdade'), findsNothing);
+      expect(find.text('Faculdade salva.'), findsOneWidget);
+      expect(
+        backend
+            .adminCatalog(_admin)
+            .colleges
+            .where((college) => college.name == 'Faculdade de Teste'),
+        hasLength(1),
+      );
+    });
+
+    testWidgets('nova tentativa global não duplica ao concluir o formulário', (
+      tester,
+    ) async {
+      final store = _ControlledStore();
+      final backend = await _pumpApp(tester, store: store);
+      await _signIn(tester, 'admin@unitransporte.demo', 'admin123');
+      await backend.flush(throwOnError: true);
+      await _openNewCollege(tester);
+      store.failWrites = true;
+      await _tap(tester, find.text('Salvar'));
+      store.failWrites = false;
+      await _tap(tester, find.text('Tentar salvar'));
+      final writesAfterRetry = store.writes;
+
+      await _tap(tester, find.text('Salvar'));
+
+      expect(find.text('Nova faculdade'), findsNothing);
+      expect(store.writes, writesAfterRetry);
+      expect(
+        backend
+            .adminCatalog(_admin)
+            .colleges
+            .where((college) => college.name == 'Faculdade de Teste'),
+        hasLength(1),
+      );
+    });
+
+    testWidgets('erro de atualização preserva dados e oferece nova tentativa', (
+      tester,
+    ) async {
+      final store = _ControlledStore();
+      await _pumpApp(tester, store: store);
+      await _signIn(tester, 'maria@unitransporte.demo', 'estudante123');
+      store.failReads = true;
+
+      await _tap(tester, find.byTooltip('Atualizar dados'));
+
+      expect(find.text('Olá, Maria'), findsOneWidget);
+      expect(
+        find.textContaining('Não foi possível atualizar os dados.'),
+        findsOneWidget,
+      );
+      expect(find.widgetWithText(TextButton, 'Atualizar'), findsOneWidget);
+      store.failReads = false;
+      await _tap(tester, find.widgetWithText(TextButton, 'Atualizar'));
+      expect(
+        find.textContaining('Não foi possível atualizar os dados.'),
+        findsNothing,
+      );
+    });
+  });
   testWidgets('tela de login em português', (tester) async {
     await _pumpApp(tester);
     expect(find.byIcon(Icons.login), findsOneWidget);

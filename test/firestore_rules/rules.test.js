@@ -31,6 +31,8 @@ import {
 const PROJECT = 'demo-unitransporte-rules';
 const future = new Date(Date.now() + 2 * 3600 * 1000).toISOString();
 const past = new Date(Date.now() - 3600 * 1000).toISOString();
+const today = new Date(Date.now() - 3 * 3600 * 1000).toISOString().slice(0, 10);
+const canonicalId = (tripId, studentId) => `${tripId}_${studentId}`;
 
 let env;
 
@@ -86,7 +88,7 @@ function profileOf(p) {
 
 function trip(id, collegeId, driverId, deadline, extra = {}) {
   return {
-    id, serviceDate: '2026-12-03', direction: 'inbound', routeId: 'r',
+    id, serviceDate: today, direction: 'inbound', routeId: 'r',
     collegeId, departureTime: '18:00', boardingDeadlineUtc: deadline,
     busId: 'bus', driverId, seatLimit: 2, status: 'scheduled', notes: null,
     createdAtUtc: past, _confirmed: 0, ...extra,
@@ -120,7 +122,8 @@ beforeEach(async () => {
       await setDoc(doc(db, 'publicProfiles', p.id), profileOf(p));
     }
     for (const t of Object.values(trips)) await setDoc(doc(db, 'trips', t.id), t);
-    await setDoc(doc(db, 'confirmations', 'c-joao'), confirmation('c-joao', 't-serra', 'user-joao', 'confirmed', trips.serra));
+    const joaoId = canonicalId('t-serra', 'user-joao');
+    await setDoc(doc(db, 'confirmations', joaoId), confirmation(joaoId, 't-serra', 'user-joao', 'confirmed', trips.serra));
     await setDoc(doc(db, 'audit', 'a1'), { id: 'a1', actorId: 'user-admin' });
     await setDoc(doc(db, 'colleges', 'aurora'), { id: 'aurora', name: 'Aurora', active: true });
   });
@@ -134,10 +137,33 @@ const anonymous = () => env.unauthenticatedContext().firestore();
 
 /** Confirma (ou cancela) e ajusta o total no mesmo lote, como o app faz. */
 async function confirmWithCounter(db, t, confId, studentId, status, delta, extra = {}) {
+  confId = canonicalId(t.id, studentId);
   const batch = writeBatch(db);
   batch.set(doc(db, 'confirmations', confId), confirmation(confId, t.id, studentId, status, t, extra));
   batch.update(doc(db, 'trips', t.id), { _confirmed: increment(delta), _lastConfirmation: confId });
   return batch.commit();
+}
+
+function rollCall(t, status = 'open') {
+  return {
+    id: t.id, tripId: t.id, status,
+    openedBy: 'user-carlos', openedAtUtc: new Date().toISOString(),
+    closedBy: null, closedAtUtc: null,
+    _collegeId: t.collegeId, _driverId: t.driverId,
+  };
+}
+
+async function openCall(db, t = trips.aurora) {
+  return setDoc(doc(db, 'rollCalls', t.id), rollCall(t));
+}
+
+async function seedConfirmation(t = trips.aurora, studentId = 'user-maria') {
+  await env.withSecurityRulesDisabled(async (ctx) => {
+    const id = canonicalId(t.id, studentId);
+    await setDoc(doc(ctx.firestore(), 'confirmations', id),
+      confirmation(id, t.id, studentId, 'confirmed', t));
+    await updateDoc(doc(ctx.firestore(), 'trips', t.id), { _confirmed: 1 });
+  });
 }
 
 describe('sem login', () => {
@@ -169,7 +195,7 @@ describe('estudante', () => {
   test('lê só as próprias confirmações e nada da auditoria', async () => {
     const db = as(people.maria);
     await assertSucceeds(getDocs(query(collection(db, 'confirmations'), where('studentId', '==', 'user-maria'))));
-    await assertFails(getDoc(doc(db, 'confirmations/c-joao')));
+    await assertFails(getDoc(doc(db, 'confirmations/t-serra_user-joao')));
     await assertFails(getDocs(collection(db, 'confirmations')));
     await assertFails(getDocs(collection(db, 'audit')));
   });
@@ -210,7 +236,7 @@ describe('estudante', () => {
 
   test('não altera o total em mais de 1 nem sem confirmação', async () => {
     const db = as(people.maria);
-    await assertFails(updateDoc(doc(db, 'trips/t-aurora'), { _confirmed: 0, _lastConfirmation: 'c-joao' }));
+    await assertFails(updateDoc(doc(db, 'trips/t-aurora'), { _confirmed: 0, _lastConfirmation: 't-serra_user-joao' }));
     await assertFails(confirmWithCounter(db, trips.aurora, 'c-maria', 'user-maria', 'confirmed', 2));
   });
 
@@ -263,7 +289,7 @@ describe('motorista', () => {
     await assertSucceeds(getDocs(query(collection(db, 'trips'), where('driverId', '==', 'driver-carlos'))));
     await assertFails(getDoc(doc(db, 'trips/t-serra')));
     await assertSucceeds(getDocs(query(collection(db, 'confirmations'), where('_driverId', '==', 'driver-carlos'))));
-    await assertFails(getDoc(doc(db, 'confirmations/c-joao')));
+    await assertFails(getDoc(doc(db, 'confirmations/t-serra_user-joao')));
   });
 
   test('vê o nome dos passageiros, nunca o cadastro completo', async () => {
@@ -274,20 +300,28 @@ describe('motorista', () => {
 
   test('registra presença e encerra só a própria viagem', async () => {
     const db = as(people.carlos);
+    await seedConfirmation();
+    await assertSucceeds(openCall(db));
     const attendance = (tripId, t) => ({
-      id: `a-${tripId}`, tripId, studentId: 'user-maria', status: 'present',
+      id: canonicalId(tripId, 'user-maria'), tripId, studentId: 'user-maria', status: 'present',
       updatedAtUtc: past, updatedBy: 'user-carlos', note: null,
       _collegeId: t.collegeId, _driverId: t.driverId,
     });
-    await assertSucceeds(setDoc(doc(db, 'attendances/a1'), attendance('t-aurora', trips.aurora)));
-    await assertFails(setDoc(doc(db, 'attendances/a2'), attendance('t-serra', trips.serra)));
-    await assertSucceeds(updateDoc(doc(db, 'trips/t-aurora'), { status: 'completed' }));
+    await assertSucceeds(setDoc(doc(db, 'attendances/t-aurora_user-maria'), attendance('t-aurora', trips.aurora)));
+    await assertFails(setDoc(doc(db, 'attendances/t-serra_user-maria'), attendance('t-serra', trips.serra)));
+    const batch = writeBatch(db);
+    batch.update(doc(db, 'rollCalls/t-aurora'), {
+      status: 'closed', closedBy: 'user-carlos', closedAtUtc: new Date().toISOString(),
+    });
+    batch.update(doc(db, 'trips/t-aurora'), { status: 'completed' });
+    await assertSucceeds(batch.commit());
     await assertFails(updateDoc(doc(db, 'trips/t-serra'), { status: 'completed' }));
     await assertFails(updateDoc(doc(db, 'trips/t-aurora-late'), { seatLimit: 50 }));
   });
 
   test('inclui embarque sem confirmação na própria viagem', async () => {
     const db = as(people.carlos);
+    await assertSucceeds(openCall(db));
     await assertSucceeds(confirmWithCounter(db, trips.aurora, 'c-walk', 'user-maria', 'confirmed', 1, { walkIn: true }));
     await assertFails(confirmWithCounter(db, trips.serra, 'c-walk2', 'user-joao', 'confirmed', 1, { walkIn: true }));
   });
@@ -306,6 +340,48 @@ describe('administração', () => {
     await assertSucceeds(getDocs(collection(db, 'audit')));
     await assertSucceeds(updateDoc(doc(db, 'accounts/uid-lucas'), { status: 'approved' }));
     await assertSucceeds(updateDoc(doc(db, 'trips/t-serra'), { seatLimit: 30 }));
+  });
+});
+
+describe('catálogos e comprovantes por perfil', () => {
+  test('catálogos operacionais: leitura autenticada, escrita só administrativa', async () => {
+    for (const name of ['colleges', 'buses', 'drivers', 'routes', 'notices']) {
+      const data = { id: 'fixture', name: 'Fictício', active: true };
+      await assertSucceeds(setDoc(doc(as(people.admin), name, 'fixture'), data));
+      await assertSucceeds(getDoc(doc(as(people.maria), name, 'fixture')));
+      await assertSucceeds(getDoc(doc(as(people.carlos), name, 'fixture')));
+      await assertFails(getDoc(doc(anonymous(), name, 'fixture')));
+      await assertFails(setDoc(doc(as(people.maria), name, 'fixture'), data));
+      await assertFails(setDoc(doc(as(people.carlos), name, 'fixture'), data));
+    }
+  });
+
+  test('índice de acesso só é lido pelo titular e pela administração', async () => {
+    await assertSucceeds(getDoc(doc(as(people.maria), 'accounts/uid-maria')));
+    await assertSucceeds(getDoc(doc(as(people.admin), 'accounts/uid-maria')));
+    await assertFails(getDoc(doc(as(people.joao), 'accounts/uid-maria')));
+    await assertFails(getDoc(doc(as(people.carlos), 'accounts/uid-maria')));
+    await assertFails(getDoc(doc(anonymous(), 'accounts/uid-maria')));
+  });
+
+  test('titular pendente envia documento, admin revisa e outros perfis não acessam', async () => {
+    const metadata = {
+      id: 'document-lucas', ownerId: 'user-lucas', type: 'identity',
+      fileName: 'ficticio.pdf', mimeType: 'application/pdf', sizeBytes: 64,
+      uploadedAtUtc: new Date().toISOString(), status: 'pending', reviewNote: null,
+    };
+    const own = as(people.lucas);
+    await assertSucceeds(setDoc(doc(own, 'documents/document-lucas'), metadata));
+    await assertSucceeds(getDoc(doc(own, 'documents/document-lucas')));
+    await assertFails(getDoc(doc(as(people.maria), 'documents/document-lucas')));
+    await assertFails(getDoc(doc(as(people.carlos), 'documents/document-lucas')));
+    await assertFails(getDoc(doc(anonymous(), 'documents/document-lucas')));
+    await assertFails(updateDoc(doc(own, 'documents/document-lucas'), { status: 'approved' }));
+    await assertFails(updateDoc(doc(own, 'documents/document-lucas'), { ownerId: 'user-maria' }));
+    await assertSucceeds(updateDoc(doc(as(people.admin), 'documents/document-lucas'), { status: 'approved' }));
+    await assertFails(setDoc(doc(as(people.maria), 'documents/new-document'), {
+      ...metadata, id: 'new-document', ownerId: 'user-maria',
+    }));
   });
 });
 
@@ -344,7 +420,7 @@ describe('registro de atividades', () => {
     await assertSucceeds(setDoc(doc(db, 'audit/m1'), entry('m1', 'user-maria')));
     await assertFails(setDoc(doc(db, 'audit/m2'), entry('m2', 'user-joao')));
     const old = new Date(Date.now() - 3600 * 1000).toISOString();
-    await assertFails(setDoc(doc(db, 'audit/m3'), entry('m3', 'user-maria', old)));
+    await assertSucceeds(setDoc(doc(db, 'audit/m3'), entry('m3', 'user-maria', old)));
     await assertFails(setDoc(doc(db, 'audit/m4'),
       { ...entry('m4', 'user-maria'), _updatedAt: past }));
   });
@@ -356,6 +432,96 @@ describe('registro de atividades', () => {
     await assertSucceeds(getDoc(doc(admin, 'audit/a1')));
     await assertFails(updateDoc(doc(admin, 'audit/a1'), { action: 'outra' }));
     await assertFails(deleteDoc(doc(admin, 'audit/a1')));
+  });
+
+  test('admin não forja autor e evento offline mantém a hora oficial do servidor', async () => {
+    const db = as(people.admin);
+    await assertFails(setDoc(doc(db, 'audit/forged'), entry('forged', 'user-maria')));
+    await assertSucceeds(setDoc(doc(db, 'audit/old-seed'), entry('old-seed', 'user-admin', past)));
+    await assertFails(setDoc(doc(db, 'audit/forged-time'), {
+      ...entry('forged-time', 'user-admin', past), _updatedAt: past,
+    }));
+    await assertFails(setDoc(doc(db, 'audit/invalid-time'), entry('invalid-time', 'user-admin', 'not-a-date')));
+    await assertSucceeds(setDoc(doc(db, 'audit/admin-now'), entry('admin-now', 'user-admin')));
+  });
+});
+
+describe('chamada aplicada no servidor', () => {
+  test('bloqueia confirmação e cancelamento do estudante com chamada aberta', async () => {
+    await seedConfirmation();
+    await assertSucceeds(openCall(as(people.carlos)));
+    const db = as(people.maria);
+    await assertFails(confirmWithCounter(db, trips.aurora, '', 'user-maria', 'cancelled', -1));
+    await assertFails(confirmWithCounter(db, trips.aurora, '', 'user-maria', 'confirmed', 0));
+  });
+
+  test('motorista não abre chamada de outra viagem ou de outro dia', async () => {
+    const db = as(people.carlos);
+    await assertFails(openCall(db, trips.serra));
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      await updateDoc(doc(ctx.firestore(), 'trips/t-aurora'), { serviceDate: '2099-12-31' });
+    });
+    await assertFails(openCall(db));
+  });
+
+  test('não reabre chamada fechada nem conclui viagem sem fechar chamada no lote', async () => {
+    const db = as(people.carlos);
+    await assertSucceeds(openCall(db));
+    await assertFails(updateDoc(doc(db, 'trips/t-aurora'), { status: 'completed' }));
+    await assertFails(updateDoc(doc(db, 'rollCalls/t-aurora'), {
+      status: 'closed', closedBy: 'user-carlos', closedAtUtc: new Date().toISOString(),
+    }));
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      await updateDoc(doc(ctx.firestore(), 'rollCalls/t-aurora'), { status: 'closed' });
+    });
+    await assertFails(setDoc(doc(db, 'rollCalls/t-aurora'), rollCall(trips.aurora)));
+  });
+
+  test('presença exige chamada aberta, confirmação, autor correto e identificador único', async () => {
+    const db = as(people.carlos);
+    const id = canonicalId('t-aurora', 'user-maria');
+    const entry = {
+      id, tripId: 't-aurora', studentId: 'user-maria', status: 'present',
+      updatedBy: 'user-carlos', updatedAtUtc: new Date().toISOString(), note: null,
+      _collegeId: 'aurora', _driverId: 'driver-carlos',
+    };
+    await assertFails(setDoc(doc(db, 'attendances', id), entry));
+    await assertSucceeds(openCall(db));
+    await assertFails(setDoc(doc(db, 'attendances', id), entry));
+    await seedConfirmation();
+    await assertFails(setDoc(doc(db, 'attendances', id), { ...entry, updatedBy: 'user-admin' }));
+    await assertFails(setDoc(doc(db, 'attendances/duplicate'), { ...entry, id: 'duplicate' }));
+    await assertSucceeds(setDoc(doc(db, 'attendances', id), entry));
+  });
+
+  test('embarque sem confirmação exige chamada e estudante aprovado da faculdade', async () => {
+    const db = as(people.carlos);
+    await assertFails(confirmWithCounter(db, trips.aurora, '', 'user-maria', 'confirmed', 1, { walkIn: true }));
+    await assertSucceeds(openCall(db));
+    await assertFails(confirmWithCounter(db, trips.aurora, '', 'user-lucas', 'confirmed', 1, { walkIn: true }));
+    await assertFails(confirmWithCounter(db, trips.aurora, '', 'user-joao', 'confirmed', 1, { walkIn: true }));
+  });
+
+  test('estudante não cria confirmações duplicadas com outro id', async () => {
+    const db = as(people.maria);
+    const batch = writeBatch(db);
+    batch.set(doc(db, 'confirmations/duplicate'), confirmation('duplicate', 't-aurora', 'user-maria', 'confirmed', trips.aurora));
+    batch.update(doc(db, 'trips/t-aurora'), { _confirmed: increment(1), _lastConfirmation: 'duplicate' });
+    await assertFails(batch.commit());
+  });
+});
+
+describe('agenda validada no servidor', () => {
+  test('admin não publica horários inválidos, data passada nem limite abaixo dos confirmados', async () => {
+    const db = as(people.admin);
+    const valid = trip('new-trip', 'aurora', 'driver-carlos', future, {
+      serviceDate: future.slice(0, 10), departureTime: '23:59',
+    });
+    await assertSucceeds(setDoc(doc(db, 'trips/new-trip'), valid));
+    await assertFails(setDoc(doc(db, 'trips/bad-time'), { ...valid, id: 'bad-time', departureTime: '25:99' }));
+    await assertFails(setDoc(doc(db, 'trips/old-date'), { ...valid, id: 'old-date', serviceDate: '2000-01-01' }));
+    await assertFails(setDoc(doc(db, 'trips/old-deadline'), { ...valid, id: 'old-deadline', boardingDeadlineUtc: past }));
+    await assertFails(updateDoc(doc(db, 'trips/t-aurora-full'), { seatLimit: 1 }));
   });
 });
 
@@ -397,9 +563,9 @@ describe('exclusão da própria conta (estudante)', () => {
     await assertFails(deleteDoc(doc(db, 'accounts/uid-joao')));
   });
 
-  test('motorista não usa a exclusão de estudante', async () => {
+  test('motorista também anonimiza a própria conta', async () => {
     const db = as(people.carlos);
-    await assertFails(setDoc(doc(db, 'users/user-carlos'), anonymous(people.carlos)));
+    await assertSucceeds(setDoc(doc(db, 'users/user-carlos'), anonymous(people.carlos)));
   });
 });
 

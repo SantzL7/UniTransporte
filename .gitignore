@@ -72,3 +72,10 @@ firestore.piloto.rules
 firebase.piloto.json
 # Configuração do app para o projeto real
 firebase.piloto.env.json
+
+# Assinatura Android e relatórios reproduzíveis locais
+*.jks
+*.keystore
+/android/key.properties
+/reports/
+/tools/

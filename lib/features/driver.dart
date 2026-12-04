@@ -602,14 +602,16 @@ class RollCallScreen extends ConsumerWidget {
     final closed = status == RollCallStatus.closed;
     final cancelled = trip.status == TripStatus.cancelled;
 
-    void openCall() {
+    Future<void> openCall() async {
       try {
-        controller.mutate(
+        await controller.mutateAndPersist(
           () => backend.openRollCall(driverUserId: user.id, tripId: trip.id),
+          operationKey: 'open-call:${trip.id}',
         );
+        if (!context.mounted) return;
         showSuccessSnack(context, 'Chamada aberta.');
       } on Object catch (error) {
-        showErrorSnack(context, error);
+        if (context.mounted) showErrorSnack(context, error);
       }
     }
 
@@ -625,12 +627,14 @@ class RollCallScreen extends ConsumerWidget {
       );
       if (!confirmed || !context.mounted) return;
       try {
-        controller.mutate(
+        await controller.mutateAndPersist(
           () => backend.closeRollCall(driverUserId: user.id, tripId: trip.id),
+          operationKey: 'close-call:${trip.id}',
         );
+        if (!context.mounted) return;
         showSuccessSnack(context, 'Chamada encerrada.');
       } on Object catch (error) {
-        showErrorSnack(context, error);
+        if (context.mounted) showErrorSnack(context, error);
       }
     }
 
@@ -642,12 +646,12 @@ class RollCallScreen extends ConsumerWidget {
           ? null
           : status == RollCallStatus.notStarted
           ? FilledButton.icon(
-              onPressed: openCall,
+              onPressed: controller.pendingWrites ? null : openCall,
               icon: const Icon(Icons.play_arrow),
               label: const Text('Abrir chamada'),
             )
           : FilledButton.icon(
-              onPressed: closeCall,
+              onPressed: controller.pendingWrites ? null : closeCall,
               icon: const Icon(Icons.task_alt),
               label: const Text('Encerrar chamada'),
             ),
@@ -827,18 +831,21 @@ class _RollCallEntry extends ConsumerWidget {
     final pending = entry.attendanceStatus == AttendanceStatus.notChecked;
     final theme = Theme.of(context);
 
-    void mark(AttendanceStatus status) {
+    Future<void> mark(AttendanceStatus status) async {
       try {
-        controller.mutate(
+        await controller.mutateAndPersist(
           () => backend.markAttendance(
             driverUserId: user.id,
             tripId: trip.id,
             studentId: entry.studentId,
             status: status,
           ),
+          operationKey:
+              'attendance:${trip.id}:${entry.studentId}:${status.name}',
         );
+        if (!context.mounted) return;
       } on Object catch (error) {
-        showErrorSnack(context, error);
+        if (context.mounted) showErrorSnack(context, error);
       }
     }
 
@@ -913,7 +920,7 @@ class _RollCallEntry extends ConsumerWidget {
               children: [
                 Expanded(
                   child: OutlinedButton.icon(
-                    onPressed: enabled
+                    onPressed: enabled && !controller.pendingWrites
                         ? () => mark(AttendanceStatus.present)
                         : null,
                     style: OutlinedButton.styleFrom(
@@ -936,7 +943,7 @@ class _RollCallEntry extends ConsumerWidget {
                 const SizedBox(width: 8),
                 Expanded(
                   child: OutlinedButton.icon(
-                    onPressed: enabled
+                    onPressed: enabled && !controller.pendingWrites
                         ? () => mark(AttendanceStatus.absent)
                         : null,
                     style: OutlinedButton.styleFrom(
@@ -961,18 +968,21 @@ class _RollCallEntry extends ConsumerWidget {
               Align(
                 alignment: Alignment.centerRight,
                 child: TextButton.icon(
-                  onPressed: () {
+                  onPressed: () async {
                     try {
-                      controller.mutate(
+                      await controller.mutateAndPersist(
                         () => backend.removeWalkIn(
                           driverUserId: user.id,
                           tripId: trip.id,
                           studentId: entry.studentId,
                         ),
+                        operationKey:
+                            'remove-walk-in:${trip.id}:${entry.studentId}',
                       );
+                      if (!context.mounted) return;
                       showSuccessSnack(context, '${entry.name} removido(a).');
                     } on Object catch (error) {
-                      showErrorSnack(context, error);
+                      if (context.mounted) showErrorSnack(context, error);
                     }
                   },
                   icon: const Icon(Icons.undo, size: 18),
@@ -1021,7 +1031,7 @@ Future<void> _addWalkIn(
       tripId: tripId,
     );
   } on Object catch (error) {
-    showErrorSnack(context, error);
+    if (context.mounted) showErrorSnack(context, error);
     return;
   }
   final chosen = await showModalBottomSheet<({String id, String name})>(
@@ -1032,16 +1042,18 @@ Future<void> _addWalkIn(
   );
   if (chosen == null || !context.mounted) return;
   try {
-    controller.mutate(
+    await controller.mutateAndPersist(
       () => controller.backend.addWalkIn(
         driverUserId: user.id,
         tripId: tripId,
         studentId: chosen.id,
       ),
+      operationKey: 'walk-in:$tripId:${chosen.id}',
     );
+    if (!context.mounted) return;
     showSuccessSnack(context, '${chosen.name} incluído(a) como presente.');
   } on Object catch (error) {
-    showErrorSnack(context, error);
+    if (context.mounted) showErrorSnack(context, error);
   }
 }
 

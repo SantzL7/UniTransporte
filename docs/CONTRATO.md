@@ -2,7 +2,7 @@
 
 O app usa um **backend local em Dart** (`lib/data/backend.dart`, classe `LocalBackend`). A interface não altera dados diretamente: toda leitura sensível e toda mutação passa por uma operação do backend, que valida autenticação, perfil, status da conta, vínculo com faculdade ou viagem, prazo e transição de estado. A persistência fica em `SharedPreferences` (`lib/data/store.dart`), e os testes usam `MemoryStore` e `FixedClock`.
 
-O contrato abaixo é a interface que um backend remoto (Firebase Functions ou REST) precisa reproduzir. Os nomes das operações, as entradas e os códigos de erro são os mesmos do `LocalBackend`, então trocar a implementação não muda as telas.
+O contrato é expresso por `TransportRepository` (`lib/data/transport_repository.dart`), implementado por `LocalBackend` e consumido por Provider, controlador, autenticação local e Views. Os DTOs ficam em `domain_models.dart`, sem depender da implementação concreta. Um serviço de domínio remoto deve implementar esse mesmo contrato; a escolha de armazenamento local/Firestore continua separada em `LocalStore`.
 
 ## 1. Entidades
 
@@ -37,7 +37,7 @@ Nenhuma entidade é apagada: desativar (`active = false`) ou cancelar (`TripStat
 
 ## 3. Regras de tempo
 
-- A fonte de verdade é o relógio do servidor (`Clock.nowUtc()`). Tudo é gravado em UTC e exibido em **America/Bahia (UTC−3, sem horário de verão)** — veja `lib/core/format.dart`.
+- No modo local, `Clock.nowUtc()` é o relógio injetado do aparelho/teste. No Firebase, as regras conferem o prazo com `request.time`; `_updatedAt` é um timestamp do servidor. O horário declarado do evento pode ser anterior em uma operação offline e não substitui a hora oficial de recebimento. A interface exibe **America/Bahia (UTC−3)** — veja `lib/core/format.dart`.
 - A janela vale enquanto `now < boardingDeadlineUtc`. **No instante exato do limite ela já está encerrada.**
 
 ## 4. Operações
@@ -63,7 +63,7 @@ Toda operação recebe o `id` do usuário autenticado, que no backend remoto vem
 | `publicColleges` | público | — | faculdades ativas (para o cadastro) | — |
 | `ownCollege`, `ownDriverProfile` | o próprio usuário | — | faculdade vinculada / ficha do motorista | — |
 | `noticeAuthorNames` | qualquer usuário | — | nomes dos autores dos avisos visíveis a ele | — |
-| `demoAccounts` | público, **somente em build de debug** | — | contas fictícias da tela de login (vazio em release) | — |
+| `demoAccounts` | público, só em modo demonstração | — | contas fictícias em debug local ou `DEMO_MODE=true`, inclusive release de demonstração; ausentes no piloto | — |
 | `driverTrips` | motorista ativo | — | viagens atribuídas | `forbidden` |
 | `boardingList` | motorista da viagem | `tripId` | confirmados + status de presença | `forbidden` |
 | `openRollCall` | motorista da viagem | `tripId` | `RollCall` | `forbidden`, `trip-cancelled`, `roll-call-closed`, `roll-call-window` (só no dia da viagem, America/Bahia) |
@@ -97,11 +97,11 @@ Toda leitura que recebe o id de **outra** pessoa ou entidade exige também `requ
 
 ## 5. Unicidade e concorrência
 
-Cada mutação roda de forma síncrona no isolate principal: procura o registro existente por (`tripId`, `studentId`) e cria ou atualiza no mesmo passo, sem `await` no meio. Isso equivale a uma transação, e o teste `confirmações concorrentes resultam em um único registro` cobre esse caso. Em Firestore, use o id de documento `"{tripId}_{studentId}"` dentro de `runTransaction`, que dá a mesma garantia.
+No modo local, cada mutação procura e altera o registro sem `await` no meio; o teste de concorrência local cobre essa implementação, não dois aparelhos. No Firestore, confirmação e presença usam ID canônico `"{tripId}_{studentId}"`, e chamada usa o ID da viagem. O lote grava a mudança da confirmação junto do incremento atômico do contador; as regras conferem identidade, delta e lotação. Isso é uma escrita atômica em lote, não uma transação com leitura e retentativa do SDK. O formato salvo versão 3 normaliza os IDs legados; administradores devem migrar os dados antes de outros clientes antigos voltarem ao piloto.
 
 ## 6. Tratamento de erros no cliente
 
-As telas capturam `AppException` e mostram `message` num `SnackBar` (`showErrorSnack`), ou num estado de erro com ícone e texto. A interface também desabilita os botões fora da janela de tempo, mas o bloqueio que vale é o do backend. Com um backend remoto, falhas de conectividade devem virar `AppException(code: 'unavailable')`, tratadas da mesma forma.
+As telas mostram `AppException.message` e os estados de operação do controlador. Mutações aguardam persistência, têm limite de 20 s e bloqueiam envio duplicado; falhas não devem produzir confirmação visual de sucesso remoto. Na inicialização, `BootstrapApp` informa andamento/erro e oferece nova tentativa. `RetryPolicy` retenta apenas leituras idempotentes transitórias, com backoff exponencial e jitter, até três tentativas. Gravações não são repetidas automaticamente. O bloqueio visual de ações fora da janela complementa a validação do domínio e do servidor.
 
 ## 7. Documentos e credenciais
 
@@ -110,7 +110,7 @@ As telas capturam `AppException` e mostram `message` num `SnackBar` (`showErrorS
 
 ## 8. Versão do formato salvo
 
-`AppData.schemaVersion` = 2. Ao carregar dados da versão 1, `loadOrSeed`:
+`AppData.schemaVersion` = 3. Ao carregar dados antigos, `loadOrSeed` e os adaptadores migram o formato. A migração da versão 1:
 1. corrige os prazos gravados com o fuso do aparelho (`fixLegacyBahiaInstant`);
 2. move o conteúdo dos documentos, antes embutido no JSON, para o `DocumentStore`;
 3. regrava o estado no formato novo.
@@ -121,11 +121,11 @@ As telas capturam `AppException` e mostram `message` num `SnackBar` (`showErrorS
 
 | Peça | Implementação | Arquivo |
 | --- | --- | --- |
-| Identidade | Firebase Auth (e-mail e senha). O perfil é localizado pelo e-mail autenticado (`accountForEmail`). Depois do login, o app carrega o banco completo (`reloadFromStore`). Ao sair, volta ao catálogo público. No navegador, a sessão fica só em memória. Contas novas são criadas numa segunda instância do Firebase, para o admin não perder a sessão ao cadastrar um motorista. | `lib/data/firebase/firebase_auth_gateway.dart` |
+| Identidade | Firebase Auth. `accounts/{uid}` vincula o usuário ao perfil. `reloadFromStore` faz consultas por perfil, não carrega o banco inteiro para estudantes/motoristas. Ao sair, volta ao catálogo público. Sessão persistente no Android e na web cloud; só a web com emuladores usa sessão em memória. Contas de motorista usam instância secundária para preservar a sessão administrativa. | `lib/data/firebase/firebase_auth_gateway.dart` |
 | Banco | Cloud Firestore. Cada entidade do `AppData` é um documento em `{coleção}/{id}`, com `_order`, `_writer` e `_updatedAt` para a sincronização. `meta/estado` guarda a versão do formato. Grava só as diferenças, em lotes de até 450 operações. `passwordSalt` e `passwordHash` são gravados vazios. | `lib/data/firebase/firestore_store.dart` |
 | Tempo real | Um listener por coleção. Uma alteração de outro aparelho recompõe o estado, `LocalBackend.changes` emite e as telas são reconstruídas. | idem |
 | Documentos | Cloud Storage em `documentos/{id}`, até 2 MB. | `lib/data/firebase/storage_document_store.dart` |
-| Regras | Firestore: sem login, só `public/catalogo` (faculdades ativas e contas fictícias, sem telefone); o restante exige conta com e-mail e senha para ler e gravar. Storage: leitura e escrita só com conta. | `firestore.rules`, `storage.rules` |
+| Regras | Firestore: catálogo público; demais consultas e mutações por UID/perfil/vínculo. Auditoria imutável, confirmação canônica, prazo/lotação e chamada conferidos nas regras. Storage: metadado persistido vincula arquivo ao titular; acesso de titular/admin e bloqueio de alteração do comprovante já aprovado. | `firestore.rules`, `storage.rules` |
 
 Fluxo de cadastro: `registerStudent(dryRun: true)` valida → o Auth cria a credencial → o app entra com ela → `registerStudent` grava. Se a gravação falhar, a credencial é descartada. O motorista segue o mesmo fluxo com `createDriver(dryRun: true)`.
 
@@ -147,5 +147,6 @@ Leitura por perfil (piloto): o app pede ao servidor só o que o perfil pode ler,
 
 Limitações conhecidas, que são os próximos passos:
 
-1. Algumas regras de negócio ainda rodam só no app: a janela da chamada (só no dia), o bloqueio da confirmação com a chamada aberta e os conflitos de agenda. O destino são Cloud Functions, que exigem o plano Blaze.
-2. Gravações simultâneas de dois aparelhos no mesmo documento seguem "a última vale". O total de confirmados não sofre com isso: ele usa incremento atômico.
+1. Conflitos globais de motorista/ônibus entre documentos continuam exigindo uma operação de servidor ou estratégia transacional; a validação local não impede duas administrações publicarem agendas conflitantes ao mesmo tempo.
+2. A chamada e o bloqueio da confirmação com chamada aberta são conferidos também pelas regras versionadas. O total de confirmados usa incremento atômico; outras edições concorrentes ainda podem disputar o mesmo documento.
+3. Carga de emulador não comprova escalabilidade do piloto. O contador de uma viagem é um ponto de contenção conhecido; veja [CAPACIDADE.md](CAPACIDADE.md).

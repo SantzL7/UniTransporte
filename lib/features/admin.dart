@@ -43,7 +43,15 @@ class AdminDashboardView extends ConsumerWidget {
           subtitle: 'Pendências, viagens de hoje e indicadores',
           action: IconButton(
             tooltip: 'Atualizar',
-            onPressed: () => controller.mutate<void>(() {}),
+            onPressed: controller.isRefreshing || controller.pendingWrites
+                ? null
+                : () async {
+                    try {
+                      await controller.refreshData();
+                    } on Object catch (error) {
+                      if (context.mounted) showErrorSnack(context, error);
+                    }
+                  },
             icon: const Icon(Icons.refresh),
           ),
         ),
@@ -150,16 +158,17 @@ class AdminDashboardView extends ConsumerWidget {
                           );
                           if (!confirmed || !context.mounted) return;
                           try {
-                            ref
+                            await ref
                                 .read(appControllerProvider.notifier)
                                 .completeDataDeletion(requester.id);
+                            if (!context.mounted) return;
                             showSuccessSnack(
                               context,
                               'Dados excluídos. Remova também a conta em '
                               'Authentication no console.',
                             );
                           } on Object catch (error) {
-                            showErrorSnack(context, error);
+                            if (context.mounted) showErrorSnack(context, error);
                           }
                         },
                         child: const Text('Concluir exclusão'),
@@ -556,13 +565,15 @@ class ApprovalDetailScreen extends ConsumerWidget {
       );
       if (!confirmed || !context.mounted) return;
       try {
-        controller.mutate(
+        await controller.mutateAndPersist(
           () => backend.reviewStudent(
             adminId: admin.id,
             studentId: student.id,
             approve: true,
           ),
+          operationKey: 'review:${student.id}:approve',
         );
+        if (!context.mounted) return;
         if (context.mounted) {
           showSuccessSnack(context, 'Cadastro aprovado.');
           Navigator.pop(context);
@@ -579,14 +590,16 @@ class ApprovalDetailScreen extends ConsumerWidget {
       );
       if (reason == null || !context.mounted) return;
       try {
-        controller.mutate(
+        await controller.mutateAndPersist(
           () => backend.reviewStudent(
             adminId: admin.id,
             studentId: student.id,
             approve: false,
             reason: reason,
           ),
+          operationKey: 'review:${student.id}:reject:$reason',
         );
+        if (!context.mounted) return;
         if (context.mounted) {
           showSuccessSnack(context, 'Cadastro rejeitado com motivo.');
           Navigator.pop(context);
@@ -603,7 +616,7 @@ class ApprovalDetailScreen extends ConsumerWidget {
               children: [
                 Expanded(
                   child: OutlinedButton.icon(
-                    onPressed: reject,
+                    onPressed: controller.pendingWrites ? null : reject,
                     style: OutlinedButton.styleFrom(
                       foregroundColor: theme.colorScheme.error,
                     ),
@@ -614,7 +627,7 @@ class ApprovalDetailScreen extends ConsumerWidget {
                 const SizedBox(width: 10),
                 Expanded(
                   child: FilledButton.icon(
-                    onPressed: approve,
+                    onPressed: controller.pendingWrites ? null : approve,
                     icon: const Icon(Icons.check),
                     label: const Text('Aprovar'),
                   ),

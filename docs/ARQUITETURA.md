@@ -20,11 +20,13 @@ flowchart TB
   end
 
   subgraph DOMAIN["Domínio — lib/data/"]
-    backend["LocalBackend<br/>regras de negócio e permissões"]
+    backend["LocalBackend implements TransportRepository<br/>regras de negócio e permissões"]
     models["models.dart<br/>entidades e estados"]
+    dto["domain_models.dart<br/>DTOs e PasswordPolicy"]
   end
 
   subgraph PORTS["Serviços abstratos"]
+    repository["TransportRepository<br/>contrato do domínio"]
     store["LocalStore"]
     docs["DocumentStore"]
     authgw["AuthGateway"]
@@ -38,14 +40,17 @@ flowchart TB
     fbauth["FirebaseAuthGateway / LocalAuthGateway"]
   end
 
-  subgraph CLOUD["Firebase (unitransporte-piloto, São Paulo)"]
+  subgraph CLOUD["Firebase — nuvem configurada ou emuladores"]
     fa[("Auth")]
     fs[("Firestore + firestore.rules")]
   end
 
   UI --> controller
-  controller --> backend
+  controller --> repository
+  UI -. consultas .-> repository
+  repository --> backend
   backend --> models
+  backend --> dto
   backend --> store & docs & clock
   controller --> authgw
   store --> prefs & firestore
@@ -53,11 +58,14 @@ flowchart TB
   authgw --> fbauth
   firestore --> fs
   fbauth --> fa
+  fbauth -. modo local .-> repository
 ```
 
-- As telas leem o estado pelo `AppController` e pedem mudanças por ele. Nenhuma tela grava dados diretamente.
+- `backendProvider`, `AppController`, `LocalAuthGateway` e as telas dependem de `TransportRepository`, definido em `transport_repository.dart`. `LocalBackend` implementa o contrato; nenhuma tela precisa importar sua classe concreta ou chamar um SDK Firebase.
+- As telas observam o controlador para estado/mutações e consultam o contrato do domínio. Operações de mutação passam pelo controlador, que informa andamento, evita duplicação e aguarda a persistência antes de confirmar sucesso. Consultas não modificam o estado diretamente.
 - As regras de negócio (prazo, lotação, chamada, transições de estado) ficam no `LocalBackend`, fora dos widgets. No Firebase, as mais sensíveis são repetidas em `firestore.rules`, conferidas pelo servidor.
 - **Trocar a fonte de dados não muda as telas:** o `main.dart` escolhe `PrefsStore` (local) ou `FirestoreStore` (Firebase) e o `AuthGateway` correspondente. Os testes usam `MemoryStore` e `FixedClock`.
+- `domain_models.dart` reúne nove DTOs usados por ambos os lados do contrato e a validação `PasswordPolicy`. `BusRoute` faz cópia defensiva e expõe `stops` imutável; alterações de rota usam uma nova instância.
 
 ## 2. Classes principais
 
@@ -87,6 +95,28 @@ classDiagram
     +deleteOwnAccount(userId)
     +completeDataDeletion(...)
   }
+  class TransportRepository {
+    <<interface>>
+    +data AppData
+    +changes Stream
+    +persistErrors Stream
+    +confirmTrip(studentId, tripId)
+    +studentHistory(...)
+    +flush(throwOnError)
+    +retryPersistence()
+  }
+  class PasswordPolicy {
+    +validateNewPassword(password)
+  }
+  class TripInfo
+  class StudentTripStatus
+  class AdminCatalog
+  class BoardingEntry
+  class DashboardStats
+  class StudentFrequencyRow
+  class TripRepeatResult
+  class StudentHistoryEntry
+  class PickedDocument
   class LocalStore {
     <<abstract>>
     +load() String?
@@ -118,8 +148,20 @@ classDiagram
   class FirebaseAuthGateway
   class LocalAuthGateway
 
-  AppController --> LocalBackend
+  AppController --> TransportRepository
   AppController --> AuthGateway
+  TransportRepository <|.. LocalBackend
+  LocalAuthGateway --> TransportRepository
+  TransportRepository --> TripInfo
+  TransportRepository --> StudentTripStatus
+  TransportRepository --> AdminCatalog
+  TransportRepository --> BoardingEntry
+  TransportRepository --> DashboardStats
+  TransportRepository --> StudentFrequencyRow
+  TransportRepository --> TripRepeatResult
+  TransportRepository --> StudentHistoryEntry
+  TransportRepository --> PickedDocument
+  LocalBackend --> PasswordPolicy
   LocalBackend --> LocalStore
   LocalBackend --> DocumentStore
   LocalBackend --> Clock
@@ -286,7 +328,7 @@ Cada entidade é um documento na coleção de mesmo nome. Os campos que começam
 | --- | --- |
 | Flutter + Material 3, Android primeiro | Um código para Android e web; Material 3 com tema próprio. |
 | Riverpod (`ChangeNotifierProvider`) e go_router | Um controlador de sessão por app, reconstrução das telas a cada mutação; rotas simples. |
-| Regras no `LocalBackend`, atrás de `LocalStore` | As regras são testadas sem Flutter nem rede, e a mesma interface serve para o armazenamento local e para o Firestore. |
+| `TransportRepository` como contrato e `LocalBackend` como implementação | Controlador, autenticação local e Views dependem da interface de domínio. `LocalStore` continua sendo o contrato de persistência, separado do contrato de negócio. |
 | Firebase Auth + Firestore (São Paulo), plano Spark | Login gerenciado, tempo real, dados no Brasil e custo zero no piloto. |
 | Leitura por perfil nas regras, índice `accounts/{uid}` | Menor privilégio no servidor: o app só recebe o que o perfil pode ler. |
 | Total de confirmados com incremento atômico | Lotação conferida pelo servidor sem o estudante ler as confirmações dos outros. |
@@ -301,6 +343,8 @@ Cada entidade é um documento na coleção de mesmo nome. Os campos que começam
 | --- | --- |
 | `flutter_riverpod`, `go_router` | Estado e navegação |
 | `firebase_core`, `firebase_auth`, `cloud_firestore`, `firebase_storage` | Backend na nuvem (Storage só quando os documentos estão ligados) |
+| `firebase_analytics`, `firebase_crashlytics`, `firebase_performance` | Instrumentação opcional da nuvem, condicionada à configuração e ao consentimento revogável do usuário |
+| `google_sign_in` | Login federado quando o provedor e as credenciais públicas do cliente estão configurados |
 | `shared_preferences`, `path_provider` | Armazenamento local |
 | `file_picker` | Anexar comprovantes e salvar CSV |
 | `intl`, `flutter_localizations` | Datas e textos em pt-BR |
@@ -313,14 +357,29 @@ Atualização: `flutter pub outdated` mostra o que há de novo; atualize com `fl
 ```text
 lib/
   main.dart            escolhe armazenamento e autenticação (local, emulador ou nuvem)
+  bootstrap.dart       carregamento, limite de inicialização e recuperação visíveis
   app.dart             rotas, tema e portão de login
-  core/                configuração (--dart-define), datas, tema, CSV
+  core/                configuração, datas, tema, CSV, telemetria e RetryPolicy
   data/                domínio, estado e adaptadores
+    transport_repository.dart contrato consumido pelo controlador e pela UI
+    domain_models.dart DTOs de consultas/operações e PasswordPolicy
     firebase/          Firestore, Auth e Storage
   features/            telas por perfil e componentes
 test/
   backend_test.dart    regras de negócio e critérios de aceite
   widget_test.dart     telas e fluxos
+  firebase_integration_test.dart integração opt-in em navegador/emuladores
   firestore_rules/     regras de segurança contra o Emulator Suite (Node)
 docs/                  contrato, arquitetura, checklist, segurança, apresentação
+scripts/               cobertura, validação/publicação de release e carga isolada
 ```
+
+## 8. Validação e limites
+
+O CI calcula a cobertura a partir do LCOV efetivamente produzido, executa regras Firestore/Storage no Emulator Suite e guarda um smoke de carga. O workflow manual de release exige assinatura própria e salva símbolos da ofuscação. Consulte [RELEASE.md](RELEASE.md), [CAPACIDADE.md](CAPACIDADE.md) e [EVIDENCIAS.md](EVIDENCIAS.md). Essas ferramentas não representam evidência de produção por si mesmas.
+
+`BootstrapApp` apresenta carregamento e recuperação se a inicialização falhar, com limite de 45 segundos. Operações do controlador têm limite de 20 segundos. `RetryPolicy` retenta apenas leituras declaradas idempotentes e falhas transitórias: no máximo três tentativas, atraso inicial de 250 ms, crescimento exponencial, jitter e teto de 2 s entre tentativas. Gravações não são repetidas automaticamente; uma falha mantém estado pendente/erro e permite nova ação explícita. O adaptador restaura seu estado de comparação quando a gravação falha, para a nova tentativa não descartar diferenças.
+
+Na criação dos documentos fictícios, `demoFilesPending` é persistido no mesmo lote do catálogo/metadados. Se o upload for interrompido, a próxima abertura retoma somente os arquivos faltantes sem sobrescrever os já presentes. O marcador só é limpo após a conclusão. Isso evita considerar o seed completo só porque os metadados já existem; deve ser exercitado também no APK final.
+
+O checkpoint local desta revisão registrou análise estática sem problemas, build web release concluído e 114 testes Flutter aprovados, com um teste opt-in de integração ignorado. A tentativa de iniciar o harness Chrome/Edge falhou; portanto, não há alegação de integração Dart/Firestore executada. A cobertura final foi 4.134/6.955 linhas (59,44%), conforme o [relatório medido](evidencias/cobertura-2026-12-03.md).

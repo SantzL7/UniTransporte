@@ -7,71 +7,18 @@ import 'package:crypto/crypto.dart';
 import '../core/config.dart';
 import '../core/format.dart';
 import 'document_store.dart';
+import 'transport_repository.dart';
+
 import 'models.dart';
 import 'seed.dart';
 import 'store.dart';
 
-class PickedDocument {
-  const PickedDocument({
-    required this.type,
-    required this.fileName,
-    required this.mimeType,
-    required this.bytes,
-  });
-
-  final DocumentType type;
-  final String fileName;
-  final String mimeType;
-  final List<int> bytes;
-
-  int get sizeBytes => bytes.length;
-}
-
-class BoardingEntry {
-  const BoardingEntry({
-    required this.studentId,
-    required this.name,
-    required this.confirmedAtUtc,
-    required this.attendanceStatus,
-    this.attendanceUpdatedAtUtc,
-    this.attendanceNote,
-    this.walkIn = false,
-  });
-
-  /// Embarcou sem ter confirmado (incluído pelo motorista na chamada).
-  final bool walkIn;
-  final String studentId;
-  final String name;
-  final DateTime confirmedAtUtc;
-  final AttendanceStatus attendanceStatus;
-  final DateTime? attendanceUpdatedAtUtc;
-  final String? attendanceNote;
-}
-
-class DashboardStats {
-  const DashboardStats({
-    required this.totalStudents,
-    required this.pendingStudents,
-    required this.approvedStudents,
-    required this.confirmedOutbound,
-    required this.confirmedInbound,
-    required this.presentToday,
-    required this.absentToday,
-  });
-
-  final int totalStudents;
-  final int pendingStudents;
-  final int approvedStudents;
-  final int confirmedOutbound;
-  final int confirmedInbound;
-  final int presentToday;
-  final int absentToday;
-}
+export 'domain_models.dart';
 
 /// "Backend" local que concentra autenticação, autorização e regras de negócio.
 /// A interface nunca altera os dados diretamente: todas as mutações passam por
 /// aqui, o que permite testar as permissões sem depender do Flutter.
-class LocalBackend {
+class LocalBackend implements TransportRepository {
   LocalBackend({
     required this.data,
     required this.store,
@@ -83,21 +30,27 @@ class LocalBackend {
     _remoteSubscription = store.remoteChanges.listen(_applyRemote);
   }
 
+  @override
   final AppData data;
+  @override
   final LocalStore store;
+  @override
   final Clock clock;
 
   /// Exige os três comprovantes no cadastro. No piloto com alunos reais os
   /// comprovantes ficam desligados (minimização de dados, LGPD).
+  @override
   final bool requireDocuments;
 
   /// Exige o aceite do termo de uso e privacidade no cadastro.
+  @override
   final bool requirePrivacyConsent;
 
   /// Versão do termo de uso e privacidade aceito no cadastro.
   static const privacyTermsVersion = '2026-12';
 
   /// Conteúdo privado dos comprovantes (fora do estado principal).
+  @override
   final DocumentStore documentStore;
   int _sequence = 0;
 
@@ -111,9 +64,11 @@ class LocalBackend {
   StreamSubscription<String>? _remoteSubscription;
 
   /// Emite quando outro aparelho altera os dados (tempo real).
+  @override
   Stream<void> get changes => _changes.stream;
 
   /// Emite quando uma gravação falha (sem conexão, permissão, espaço).
+  @override
   Stream<Object> get persistErrors => _persistErrors.stream;
 
   void _applyRemote(String json) {
@@ -127,6 +82,7 @@ class LocalBackend {
 
   /// Recarrega o estado do banco: depois do login (banco completo) e depois
   /// de sair (no Firebase, só o catálogo público fica na memória).
+  @override
   Future<void> reloadFromStore() async {
     final json = await store.load();
     if (json == null) return;
@@ -134,6 +90,7 @@ class LocalBackend {
     _changes.add(null);
   }
 
+  @override
   Future<void> dispose() async {
     await _remoteSubscription?.cancel();
     await _changes.close();
@@ -142,11 +99,33 @@ class LocalBackend {
 
   Future<void> _lastSave = Future.value();
   Object? _lastSaveError;
+  final Map<String, List<int>> _pendingUploads = {};
+  final Set<String> _pendingDocumentDeletes = {};
+
+  @override
+  bool get hasPendingFiles =>
+      _pendingUploads.isNotEmpty || _pendingDocumentDeletes.isNotEmpty;
 
   void _persist() {
     final previous = _lastSave;
+    final snapshot = data.encode();
+    final deletes = _pendingDocumentDeletes.toList();
+    final uploads = _pendingUploads.entries.toList();
     // Gravações em ordem: a próxima só começa depois da anterior.
-    final next = previous.then((_) => store.save(data.encode()));
+    final next = previous.then((_) async {
+      // O arquivo sai enquanto os metadados e a conta ainda autorizam o dono.
+      // Se a remoção falhar, não revoga o acesso nem anuncia exclusão concluída.
+      for (final id in deletes) {
+        await documentStore.delete(id);
+        _pendingDocumentDeletes.remove(id);
+      }
+      // As regras do Storage consultam os metadados para autorizar o upload.
+      await store.save(snapshot);
+      for (final entry in uploads) {
+        await documentStore.put(entry.key, entry.value);
+        _pendingUploads.remove(entry.key);
+      }
+    });
     _lastSave = next.then(
       (_) => _lastSaveError = null,
       onError: (Object error) => _lastSaveError = error,
@@ -154,8 +133,17 @@ class LocalBackend {
     _report(next);
   }
 
+  /// Repete a persistência do estado atual sem executar a regra de negócio de
+  /// novo (uma confirmação ou auditoria não é duplicada pelo botão de tentar).
+  @override
+  Future<void> retryPersistence() async {
+    _persist();
+    await flush(throwOnError: true);
+  }
+
   /// Espera as gravações pendentes chegarem ao servidor. Com
   /// [throwOnError], falha se a última gravação foi recusada.
+  @override
   Future<void> flush({bool throwOnError = false}) async {
     await _lastSave;
     final error = _lastSaveError;
@@ -171,6 +159,7 @@ class LocalBackend {
 
   /// Primeiro administrador de um banco vazio (projeto real do piloto). A
   /// conta já existe no provedor de identidade; aqui nasce o cadastro.
+  @override
   UserAccount bootstrapFirstAdmin({
     required String email,
     required String authUid,
@@ -227,6 +216,7 @@ class LocalBackend {
   // Autenticação e cadastro
   // ---------------------------------------------------------------------------
 
+  @override
   UserAccount authenticate(String email, String password) {
     final normalized = email.trim().toLowerCase();
     final matches = data.users.where((user) => user.email == normalized);
@@ -242,6 +232,7 @@ class LocalBackend {
 
   /// Troca de senha no armazenamento local. No Firebase, quem troca é o
   /// Firebase Auth (o hash local não é usado).
+  @override
   void changePassword({
     required String userId,
     required String currentPassword,
@@ -267,9 +258,9 @@ class LocalBackend {
 
   /// Senha trocada no provedor de identidade (Firebase Auth): libera o
   /// acesso de quem precisava trocar a senha inicial.
+  @override
   void markPasswordChanged(String userId) {
     final user = _userById(userId);
-    if (!user.mustChangePassword) return;
     _replaceUser(
       user.copyWith(mustChangePassword: false, updatedAtUtc: clock.nowUtc()),
     );
@@ -277,19 +268,14 @@ class LocalBackend {
     _persist();
   }
 
-  static void validateNewPassword(String password) {
-    if (password.length < 6) {
-      throw const AppException(
-        'A nova senha deve ter pelo menos 6 caracteres.',
-        code: 'validation',
-      );
-    }
-  }
+  static void validateNewPassword(String password) =>
+      PasswordPolicy.validateNewPassword(password);
 
   /// Frequência por estudante no período (datas de serviço, inclusive):
   /// quantas viagens confirmou, em quantas embarcou, quantas faltou depois
   /// de confirmar e quantas vezes embarcou sem confirmar. Viagens canceladas
   /// não contam. Ordena por faltas, as maiores primeiro.
+  @override
   List<StudentFrequencyRow> studentFrequency({
     required String adminId,
     required String fromDate,
@@ -367,6 +353,7 @@ class LocalBackend {
 
   /// Conta já autenticada por um provedor externo (Firebase Auth): a senha
   /// foi validada lá, aqui só se localiza o perfil pelo e-mail.
+  @override
   UserAccount accountForEmail(String email) {
     final normalized = email.trim().toLowerCase();
     for (final user in data.users) {
@@ -380,6 +367,7 @@ class LocalBackend {
 
   /// Recria os dados fictícios (viagens de hoje pelo relógio atual). Só o
   /// administrador, e só no modo demonstração.
+  @override
   Future<void> resetDemo(String adminId) async {
     requireAdmin(adminId);
     if (!demoMode) {
@@ -398,7 +386,6 @@ class LocalBackend {
       final uid = uids[seed.users[i].email];
       if (uid != null) seed.users[i] = seed.users[i].copyWith(authUid: uid);
     }
-    await storeSeedDocuments(seed, documentStore);
     // A auditoria não se apaga: os registros anteriores continuam.
     final history = List<AuditEntry>.of(data.audit);
     data.replaceWith(seed);
@@ -413,7 +400,10 @@ class LocalBackend {
       entity: 'sistema',
       entityId: 'demo',
     );
+    store.markDemoFilesPending();
     await store.save(data.encode());
+    await storeSeedDocuments(seed, documentStore);
+    await store.completeDemoFiles();
   }
 
   UserAccount _userById(String id) {
@@ -426,6 +416,7 @@ class LocalBackend {
   bool _isActiveAdmin(UserAccount user) =>
       user.role == UserRole.admin && user.status == AccountStatus.approved;
 
+  @override
   UserAccount requireAdmin(String userId) {
     final user = _userById(userId);
     if (user.role != UserRole.admin || user.status != AccountStatus.approved) {
@@ -437,6 +428,7 @@ class LocalBackend {
     return user;
   }
 
+  @override
   UserAccount requireApprovedStudent(String userId) {
     final user = _userById(userId);
     if (user.role != UserRole.student) {
@@ -460,6 +452,7 @@ class LocalBackend {
     return user;
   }
 
+  @override
   UserAccount registerStudent({
     required String name,
     required String email,
@@ -591,10 +584,11 @@ class LocalBackend {
         uploadedAtUtc: now,
       ),
     );
-    _report(documentStore.put(id, picked.bytes));
+    _pendingUploads[id] = List<int>.unmodifiable(picked.bytes);
   }
 
   /// Reenvio de cadastro após rejeição ou correção enquanto pendente.
+  @override
   void updateStudentRegistration({
     required String studentId,
     required String name,
@@ -634,7 +628,8 @@ class LocalBackend {
           .map((doc) => doc.type),
       ...documents.map((doc) => doc.type),
     };
-    for (final type in DocumentType.values) {
+    for (final type
+        in requireDocuments ? DocumentType.values : <DocumentType>[]) {
       if (!available.contains(type)) {
         throw AppException(
           'Envie o documento: ${type.label}.',
@@ -650,7 +645,8 @@ class LocalBackend {
           .toList();
       for (final old in replaced) {
         data.documents.remove(old);
-        ignoreFuture(documentStore.delete(old.id));
+        _pendingUploads.remove(old.id);
+        _pendingDocumentDeletes.add(old.id);
       }
       _storeDocument(ownerId: studentId, picked: picked, now: now);
     }
@@ -672,6 +668,7 @@ class LocalBackend {
     _persist();
   }
 
+  @override
   void updateContact({
     required String userId,
     required String name,
@@ -701,6 +698,7 @@ class LocalBackend {
   /// Pedido do titular para excluir os próprios dados (LGPD, art. 18). A
   /// administração vê o pedido e conclui a exclusão, preservando apenas o
   /// que a lei obriga a manter.
+  @override
   void requestDataDeletion(String userId) {
     final user = _userById(userId);
     if (user.deletionRequestedAtUtc != null) return;
@@ -715,6 +713,7 @@ class LocalBackend {
   }
 
   /// Contas com pedido de exclusão de dados ainda não atendido.
+  @override
   List<UserAccount> deletionRequests(String adminId) {
     requireAdmin(adminId);
     return data.users
@@ -731,6 +730,7 @@ class LocalBackend {
   /// e presenças continuam, ligadas a um cadastro anônimo, para não
   /// distorcer o histórico das viagens. A conta no provedor de identidade
   /// (Firebase Auth) é excluída à parte, no console.
+  @override
   UserAccount completeDataDeletion({
     required String adminId,
     required String userId,
@@ -760,11 +760,18 @@ class LocalBackend {
 
   /// O próprio estudante exclui a conta e os dados pessoais, o que também
   /// revoga o consentimento (LGPD, art. 8º, § 5º, e art. 18, VI e IX).
+  @override
   UserAccount deleteOwnAccount(String userId) {
     final user = _userById(userId);
-    if (user.role != UserRole.student) {
+    if (user.role == UserRole.admin &&
+        !data.users.any(
+          (other) =>
+              other.id != user.id &&
+              other.role == UserRole.admin &&
+              other.status == AccountStatus.approved,
+        )) {
       throw const AppException(
-        'Motoristas e administração pedem a exclusão à equipe do projeto.',
+        'Cadastre outra pessoa na administração antes de excluir esta conta.',
         code: 'forbidden',
       );
     }
@@ -825,7 +832,8 @@ class LocalBackend {
         .toList();
     for (final doc in documents) {
       data.documents.remove(doc);
-      _report(documentStore.delete(doc.id));
+      _pendingUploads.remove(doc.id);
+      _pendingDocumentDeletes.add(doc.id);
     }
     final driverId = user.driverId;
     if (driverId != null) {
@@ -842,6 +850,28 @@ class LocalBackend {
     return anonymous;
   }
 
+  /// Preferência opcional, registrada e revogável sem excluir a conta.
+  @override
+  void setTelemetryConsent(String userId, bool allowed) {
+    final user = _userById(userId);
+    final now = clock.nowUtc();
+    _replaceUser(
+      user.copyWith(
+        telemetryAllowed: allowed,
+        telemetryConsentAtUtc: now,
+        updatedAtUtc: now,
+      ),
+    );
+    _log(
+      user,
+      allowed ? 'Aceitar diagnóstico opcional' : 'Revogar diagnóstico opcional',
+      'usuario',
+      user.id,
+    );
+    _persist();
+  }
+
+  @override
   List<StudentDocument> documentsFor({
     required String requesterId,
     required String studentId,
@@ -858,6 +888,7 @@ class LocalBackend {
       ..sort((a, b) => a.type.index.compareTo(b.type.index));
   }
 
+  @override
   Future<List<int>> documentContent({
     required String requesterId,
     required String documentId,
@@ -880,6 +911,7 @@ class LocalBackend {
     return bytes;
   }
 
+  @override
   List<UserAccount> pendingStudents(String adminId) {
     requireAdmin(adminId);
     return data.users
@@ -892,6 +924,7 @@ class LocalBackend {
       ..sort((a, b) => a.createdAtUtc.compareTo(b.createdAtUtc));
   }
 
+  @override
   List<UserAccount> reviewedStudents(String adminId) {
     requireAdmin(adminId);
     return data.users
@@ -908,6 +941,7 @@ class LocalBackend {
       );
   }
 
+  @override
   UserAccount reviewStudent({
     required String adminId,
     required String studentId,
@@ -989,6 +1023,7 @@ class LocalBackend {
   // Viagens e confirmações do estudante
   // ---------------------------------------------------------------------------
 
+  @override
   List<Trip> eligibleTrips(String studentId) {
     final student = requireApprovedStudent(studentId);
     final now = clock.nowUtc();
@@ -1061,6 +1096,7 @@ class LocalBackend {
 
   /// Situação de um estudante numa viagem (confirmação + presença). Libera
   /// o próprio estudante, o motorista atribuído à viagem e a administração.
+  @override
   StudentTripStatus studentTripStatus({
     required String requesterId,
     required String tripId,
@@ -1087,6 +1123,7 @@ class LocalBackend {
     );
   }
 
+  @override
   Confirmation confirmTrip({
     required String studentId,
     required String tripId,
@@ -1137,7 +1174,7 @@ class LocalBackend {
       return updated;
     }
     final confirmation = Confirmation(
-      id: _newId('conf'),
+      id: '${tripId}_$studentId',
       tripId: tripId,
       studentId: studentId,
       status: ConfirmationStatus.confirmed,
@@ -1156,6 +1193,7 @@ class LocalBackend {
     return confirmation;
   }
 
+  @override
   Confirmation? cancelConfirmation({
     required String studentId,
     required String tripId,
@@ -1192,6 +1230,7 @@ class LocalBackend {
     return updated;
   }
 
+  @override
   List<StudentHistoryEntry> studentHistory({
     required String requesterId,
     required String studentId,
@@ -1269,6 +1308,7 @@ class LocalBackend {
     return driver;
   }
 
+  @override
   List<Trip> driverTrips(String driverUserId) {
     final driver = _driverForUser(driverUserId);
     final today = isoDate(toBahia(clock.nowUtc()));
@@ -1286,6 +1326,7 @@ class LocalBackend {
       });
   }
 
+  @override
   Trip tripForDriver({required String driverUserId, required String tripId}) {
     final driver = _driverForUser(driverUserId);
     final trip = _trip(tripId);
@@ -1300,6 +1341,7 @@ class LocalBackend {
 
   /// Contato do motorista com finalidade operacional: liberado ao estudante
   /// aprovado atendido pela viagem, ao próprio motorista e à administração.
+  @override
   Driver tripDriverContact({
     required String requesterId,
     required String tripId,
@@ -1314,6 +1356,7 @@ class LocalBackend {
     );
   }
 
+  @override
   List<BoardingEntry> boardingList({
     required String driverUserId,
     required String tripId,
@@ -1348,6 +1391,7 @@ class LocalBackend {
   /// Estudantes aprovados da faculdade da viagem que ainda não estão na
   /// lista: candidatos a embarcar sem confirmação. Só nome e id, para o
   /// motorista atribuído e com a chamada aberta.
+  @override
   List<({String id, String name})> walkInCandidates({
     required String driverUserId,
     required String tripId,
@@ -1373,6 +1417,7 @@ class LocalBackend {
 
   /// Registra o embarque de um estudante que não confirmou. Fica marcado
   /// como presente e identificado como "sem confirmação" no histórico.
+  @override
   void addWalkIn({
     required String driverUserId,
     required String tripId,
@@ -1402,7 +1447,7 @@ class LocalBackend {
     }
     final now = clock.nowUtc();
     final confirmation = Confirmation(
-      id: existing?.id ?? _newId('conf'),
+      id: existing?.id ?? '${tripId}_$studentId',
       tripId: tripId,
       studentId: studentId,
       status: ConfirmationStatus.confirmed,
@@ -1434,6 +1479,7 @@ class LocalBackend {
 
   /// Desfaz uma inclusão sem confirmação feita por engano, com a chamada
   /// ainda aberta.
+  @override
   void removeWalkIn({
     required String driverUserId,
     required String tripId,
@@ -1485,6 +1531,7 @@ class LocalBackend {
     }
   }
 
+  @override
   RollCall openRollCall({
     required String driverUserId,
     required String tripId,
@@ -1520,7 +1567,7 @@ class LocalBackend {
     }
     final now = clock.nowUtc();
     final rollCall = RollCall(
-      id: existing?.id ?? _newId('call'),
+      id: existing?.id ?? tripId,
       tripId: tripId,
       status: RollCallStatus.open,
       openedAtUtc: now,
@@ -1542,6 +1589,7 @@ class LocalBackend {
     return rollCall;
   }
 
+  @override
   void markAttendance({
     required String driverUserId,
     required String tripId,
@@ -1595,6 +1643,7 @@ class LocalBackend {
     _persist();
   }
 
+  @override
   void closeRollCall({required String driverUserId, required String tripId}) {
     final driver = _driverForUser(driverUserId);
     final trip = _trip(tripId);
@@ -1667,6 +1716,7 @@ class LocalBackend {
     }
   }
 
+  @override
   void adminCorrectAttendance({
     required String adminId,
     required String tripId,
@@ -1735,6 +1785,7 @@ class LocalBackend {
         throw const AppException('Viagem não encontrada.', code: 'not-found'),
   );
 
+  @override
   College saveCollege({
     required String adminId,
     String? id,
@@ -1785,6 +1836,7 @@ class LocalBackend {
     return updated;
   }
 
+  @override
   Bus saveBus({
     required String adminId,
     String? id,
@@ -1842,6 +1894,7 @@ class LocalBackend {
     return updated;
   }
 
+  @override
   Driver createDriver({
     required String adminId,
     required String name,
@@ -1920,6 +1973,7 @@ class LocalBackend {
     return data.drivers.last;
   }
 
+  @override
   Driver saveDriver({
     required String adminId,
     required String driverId,
@@ -1971,6 +2025,7 @@ class LocalBackend {
     return updated;
   }
 
+  @override
   BusRoute saveRoute({
     required String adminId,
     String? id,
@@ -2060,6 +2115,7 @@ class LocalBackend {
     return updated;
   }
 
+  @override
   Trip saveTrip({
     required String adminId,
     String? id,
@@ -2275,6 +2331,7 @@ class LocalBackend {
   /// Repete uma viagem nas datas do período, nos dias da semana escolhidos
   /// (1 = segunda ... 7 = domingo), com os mesmos horários, rota, ônibus,
   /// motorista e limite. Datas com conflito ou já atendidas são puladas.
+  @override
   TripRepeatResult repeatTrip({
     required String adminId,
     required String tripId,
@@ -2411,6 +2468,7 @@ class LocalBackend {
     );
   }
 
+  @override
   Trip cancelTrip({
     required String adminId,
     required String tripId,
@@ -2458,6 +2516,7 @@ class LocalBackend {
     return updated;
   }
 
+  @override
   Notice publishNotice({
     required String adminId,
     required String title,
@@ -2493,6 +2552,7 @@ class LocalBackend {
     return notice;
   }
 
+  @override
   Notice updateNotice({
     required String adminId,
     required String noticeId,
@@ -2533,6 +2593,7 @@ class LocalBackend {
     return updated;
   }
 
+  @override
   List<Notice> noticesFor(UserAccount user) {
     final notices = data.notices.where((notice) {
       if (!notice.active) return false;
@@ -2548,11 +2609,13 @@ class LocalBackend {
     return notices;
   }
 
+  @override
   List<AuditEntry> auditEntries(String adminId) {
     requireAdmin(adminId);
     return data.audit.toList()..sort((a, b) => b.atUtc.compareTo(a.atUtc));
   }
 
+  @override
   DashboardStats dashboardStats(String adminId) {
     requireAdmin(adminId);
     final today = isoDate(toBahia(clock.nowUtc()));
@@ -2594,6 +2657,7 @@ class LocalBackend {
     );
   }
 
+  @override
   List<StudentHistoryEntry> tripReport({
     required String adminId,
     required String tripId,
@@ -2653,6 +2717,7 @@ class LocalBackend {
 
   /// Dados de uma viagem com as referências resolvidas (rota, ônibus,
   /// faculdade e contato do motorista), para quem participa dela.
+  @override
   TripInfo tripInfo({required String requesterId, required String tripId}) {
     final trip = _requireTripParticipant(requesterId, tripId);
     T? find<T>(List<T> items, bool Function(T) test) {
@@ -2674,6 +2739,7 @@ class LocalBackend {
   }
 
   /// Cadastros completos para as telas administrativas.
+  @override
   AdminCatalog adminCatalog(String adminId) {
     requireAdmin(adminId);
     return AdminCatalog(
@@ -2688,10 +2754,12 @@ class LocalBackend {
   }
 
   /// Faculdades ativas, para o cadastro público.
+  @override
   List<College> publicColleges() =>
       List.unmodifiable(data.colleges.where((college) => college.active));
 
   /// Faculdade vinculada ao próprio usuário (qualquer status).
+  @override
   College? ownCollege(String userId) {
     final user = _userById(userId);
     for (final college in data.colleges) {
@@ -2701,6 +2769,7 @@ class LocalBackend {
   }
 
   /// Ficha operacional do próprio motorista.
+  @override
   Driver? ownDriverProfile(String userId) {
     final user = _userById(userId);
     for (final driver in data.drivers) {
@@ -2710,6 +2779,7 @@ class LocalBackend {
   }
 
   /// Nomes dos autores dos avisos visíveis ao usuário — e nada além disso.
+  @override
   Map<String, String> noticeAuthorNames(UserAccount user) {
     final authorIds = noticesFor(user).map((notice) => notice.authorId).toSet();
     return {
@@ -2720,6 +2790,7 @@ class LocalBackend {
 
   /// Contas fictícias exibidas na tela de login. Só existe em builds de
   /// desenvolvimento; em release devolve lista vazia.
+  @override
   List<UserAccount> demoAccounts() {
     if (!demoMode) return const [];
     return List.unmodifiable(
@@ -2772,7 +2843,7 @@ class LocalBackend {
     if (index < 0) {
       data.attendances.add(
         Attendance(
-          id: _newId('att'),
+          id: '${tripId}_$studentId',
           tripId: tripId,
           studentId: studentId,
           status: status,
@@ -2808,6 +2879,7 @@ class LocalBackend {
   );
 
   /// Entrada e saída do app, registradas para a auditoria.
+  @override
   void recordSession(String userId, {required bool signIn}) {
     final user = _userById(userId);
     _log(
@@ -2831,122 +2903,18 @@ class LocalBackend {
       AuditEntry(
         id: _newId('audit'),
         actorId: actor.id,
-        actorName: actor.name,
+        actorName: actor.role.label,
         action: action,
         entity: entity,
         entityId: entityId,
         atUtc: clock.nowUtc(),
-        details: details,
+        // Não duplica nomes, e-mails ou texto livre num registro imutável.
+        // O código da entidade permite investigar a operação sem reter PII.
+        details:
+            const {'faculdade', 'rota', 'onibus', 'sistema'}.contains(entity)
+            ? details
+            : null,
       ),
     );
   }
-}
-
-class StudentTripStatus {
-  const StudentTripStatus({
-    required this.confirmation,
-    required this.attendance,
-  });
-
-  final Confirmation? confirmation;
-  final Attendance? attendance;
-
-  bool get isConfirmed => confirmation?.status == ConfirmationStatus.confirmed;
-}
-
-class TripInfo {
-  const TripInfo({
-    required this.trip,
-    required this.route,
-    required this.bus,
-    required this.college,
-    required this.driver,
-    required this.confirmedCount,
-    required this.rollCall,
-  });
-
-  final Trip trip;
-  final BusRoute? route;
-  final Bus? bus;
-  final College? college;
-  final Driver? driver;
-  final int confirmedCount;
-  final RollCall? rollCall;
-}
-
-class AdminCatalog {
-  const AdminCatalog({
-    required this.colleges,
-    required this.buses,
-    required this.drivers,
-    required this.routes,
-    required this.trips,
-    required this.users,
-    required this.notices,
-  });
-
-  final List<College> colleges;
-  final List<Bus> buses;
-  final List<Driver> drivers;
-  final List<BusRoute> routes;
-  final List<Trip> trips;
-  final List<UserAccount> users;
-  final List<Notice> notices;
-}
-
-class StudentFrequencyRow {
-  StudentFrequencyRow({
-    required this.studentId,
-    required this.name,
-    required this.collegeName,
-  });
-
-  final String studentId;
-  final String name;
-  final String collegeName;
-
-  /// Viagens confirmadas pelo próprio estudante.
-  int confirmed = 0;
-  int present = 0;
-
-  /// Faltas depois de confirmar.
-  int absent = 0;
-
-  /// Confirmadas ainda sem conferência (viagem futura ou chamada aberta).
-  int notChecked = 0;
-
-  /// Embarques sem confirmação.
-  int walkIns = 0;
-
-  /// Faltas sobre as viagens conferidas, de 0 a 100.
-  int get absenceRate {
-    final checked = present + absent;
-    return checked == 0 ? 0 : (absent * 100 / checked).round();
-  }
-}
-
-class TripRepeatResult {
-  const TripRepeatResult({required this.created, required this.skipped});
-
-  final List<Trip> created;
-
-  /// Datas não criadas, com o motivo (conflito, já existente, prazo...).
-  final List<String> skipped;
-}
-
-class StudentHistoryEntry {
-  const StudentHistoryEntry({
-    required this.trip,
-    required this.confirmation,
-    this.attendance,
-    this.routeName,
-  });
-
-  final Trip trip;
-  final Confirmation confirmation;
-  final Attendance? attendance;
-
-  /// Nome da rota no momento da consulta (o histórico não exige acesso
-  /// atual à viagem, que pode ser de outra faculdade ou estar cancelada).
-  final String? routeName;
 }

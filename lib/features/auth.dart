@@ -35,6 +35,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
   }
 
   Future<void> _submit() async {
+    if (_submitting) return;
     if (!_formKey.currentState!.validate()) return;
     setState(() => _submitting = true);
     try {
@@ -102,6 +103,18 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
     }
   }
 
+  Future<void> _signInWithGoogle() async {
+    if (_submitting) return;
+    setState(() => _submitting = true);
+    try {
+      await ref.read(appControllerProvider).signInWithGoogle();
+    } on Object catch (error) {
+      if (mounted) showErrorSnack(context, error);
+    } finally {
+      if (mounted) setState(() => _submitting = false);
+    }
+  }
+
   /// Só em builds de desenvolvimento: preenche as credenciais fictícias.
   void _fillDemo(UserAccount user) {
     if (!demoMode) return;
@@ -114,6 +127,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final backend = ref.watch(backendProvider);
+    final controller = ref.watch(appControllerProvider);
     // Vazio em release: o backend só expõe as contas fictícias em debug.
     final demoAccounts = demoMode
         ? backend.demoAccounts()
@@ -215,9 +229,26 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                             const SizedBox(height: 18),
                             FilledButton.icon(
                               onPressed: _submitting ? null : _submit,
-                              icon: const Icon(Icons.login),
-                              label: const Text('Entrar'),
+                              icon: _submitting
+                                  ? const SizedBox.square(
+                                      dimension: 18,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2,
+                                      ),
+                                    )
+                                  : const Icon(Icons.login),
+                              label: Text(_submitting ? 'Entrando…' : 'Entrar'),
                             ),
+                            if (controller.supportsGoogleSignIn) ...[
+                              const SizedBox(height: 8),
+                              OutlinedButton.icon(
+                                onPressed: _submitting
+                                    ? null
+                                    : _signInWithGoogle,
+                                icon: const Icon(Icons.account_circle_outlined),
+                                label: const Text('Entrar com Google'),
+                              ),
+                            ],
                             Wrap(
                               alignment: WrapAlignment.spaceBetween,
                               children: [
@@ -401,6 +432,7 @@ class _SignupScreenState extends ConsumerState<SignupScreen> {
   }
 
   Future<void> _submit() async {
+    if (_submitting) return;
     if (!_formKey.currentState!.validate()) return;
     if (_collegeId == null) {
       showErrorSnack(context, const AppException('Selecione sua faculdade.'));
@@ -411,7 +443,7 @@ class _SignupScreenState extends ConsumerState<SignupScreen> {
     final backend = ref.read(backendProvider);
     try {
       if (_editing) {
-        controller.mutate(
+        await controller.mutateAndPersist(
           () => backend.updateStudentRegistration(
             studentId: widget.editingStudentId!,
             name: _name.text,
@@ -419,7 +451,9 @@ class _SignupScreenState extends ConsumerState<SignupScreen> {
             collegeId: _collegeId!,
             documents: _picked.values.toList(),
           ),
+          operationKey: this,
         );
+        if (!context.mounted) return;
         if (mounted) {
           showSuccessSnack(
             context,
@@ -436,6 +470,7 @@ class _SignupScreenState extends ConsumerState<SignupScreen> {
           collegeId: _collegeId!,
           documents: _picked.values.toList(),
           privacyConsent: _consent,
+          operationKey: this,
         );
         if (mounted) {
           showSuccessSnack(
@@ -502,190 +537,204 @@ class _SignupScreenState extends ConsumerState<SignupScreen> {
                       ),
                       const SizedBox(height: 20),
                     ],
-                    SectionCard(
-                      title: 'Dados pessoais',
-                      child: Column(
-                        children: [
-                          TextFormField(
-                            controller: _name,
-                            textCapitalization: TextCapitalization.words,
-                            decoration: const InputDecoration(
-                              labelText: 'Nome completo',
-                              prefixIcon: Icon(Icons.person_outline),
-                            ),
-                            validator: (value) =>
-                                (value?.trim().length ?? 0) < 3
-                                ? 'Informe o nome completo.'
-                                : null,
-                          ),
-                          const SizedBox(height: 12),
-                          TextFormField(
-                            controller: _email,
-                            enabled: !_editing,
-                            keyboardType: TextInputType.emailAddress,
-                            decoration: const InputDecoration(
-                              labelText: 'E-mail',
-                              prefixIcon: Icon(Icons.alternate_email),
-                            ),
-                            validator: (value) {
-                              final text = value?.trim() ?? '';
-                              if (!text.contains('@') || !text.contains('.')) {
-                                return 'Informe um e-mail válido.';
-                              }
-                              return null;
-                            },
-                          ),
-                          const SizedBox(height: 12),
-                          TextFormField(
-                            controller: _phone,
-                            keyboardType: TextInputType.phone,
-                            decoration: const InputDecoration(
-                              labelText: 'Telefone com DDD',
-                              prefixIcon: Icon(Icons.phone_outlined),
-                            ),
-                            validator: (value) =>
-                                (value ?? '')
-                                        .replaceAll(RegExp(r'\D'), '')
-                                        .length <
-                                    10
-                                ? 'Informe um telefone com DDD.'
-                                : null,
-                          ),
-                          const SizedBox(height: 12),
-                          DropdownButtonFormField<String>(
-                            initialValue: _collegeId,
-                            isExpanded: true,
-                            decoration: const InputDecoration(
-                              labelText: 'Faculdade',
-                              prefixIcon: Icon(Icons.school_outlined),
-                            ),
-                            items: colleges
-                                .map(
-                                  (college) => DropdownMenuItem(
-                                    value: college.id,
-                                    child: Text(
-                                      '${college.name} · ${college.city}',
-                                      overflow: TextOverflow.ellipsis,
-                                    ),
-                                  ),
-                                )
-                                .toList(),
-                            onChanged: (value) =>
-                                setState(() => _collegeId = value),
-                            validator: (value) => value == null
-                                ? 'Selecione sua faculdade.'
-                                : null,
-                          ),
-                          if (!_editing) ...[
-                            const SizedBox(height: 12),
+                    PendingChangeFields(
+                      operationKey: this,
+                      child: SectionCard(
+                        title: 'Dados pessoais',
+                        child: Column(
+                          children: [
                             TextFormField(
-                              controller: _password,
-                              obscureText: _obscure,
-                              decoration: InputDecoration(
-                                labelText: 'Senha (mínimo 6 caracteres)',
-                                prefixIcon: const Icon(Icons.lock_outline),
-                                suffixIcon: IconButton(
-                                  tooltip: _obscure
-                                      ? 'Mostrar senha'
-                                      : 'Ocultar senha',
-                                  onPressed: () =>
-                                      setState(() => _obscure = !_obscure),
-                                  icon: Icon(
-                                    _obscure
-                                        ? Icons.visibility_outlined
-                                        : Icons.visibility_off_outlined,
-                                  ),
-                                ),
+                              controller: _name,
+                              textCapitalization: TextCapitalization.words,
+                              decoration: const InputDecoration(
+                                labelText: 'Nome completo',
+                                prefixIcon: Icon(Icons.person_outline),
                               ),
-                              validator: (value) => (value ?? '').length < 6
-                                  ? 'A senha deve ter pelo menos 6 caracteres.'
+                              validator: (value) =>
+                                  (value?.trim().length ?? 0) < 3
+                                  ? 'Informe o nome completo.'
                                   : null,
                             ),
+                            const SizedBox(height: 12),
+                            TextFormField(
+                              controller: _email,
+                              enabled: !_editing,
+                              keyboardType: TextInputType.emailAddress,
+                              decoration: const InputDecoration(
+                                labelText: 'E-mail',
+                                prefixIcon: Icon(Icons.alternate_email),
+                              ),
+                              validator: (value) {
+                                final text = value?.trim() ?? '';
+                                if (!text.contains('@') ||
+                                    !text.contains('.')) {
+                                  return 'Informe um e-mail válido.';
+                                }
+                                return null;
+                              },
+                            ),
+                            const SizedBox(height: 12),
+                            TextFormField(
+                              controller: _phone,
+                              keyboardType: TextInputType.phone,
+                              decoration: const InputDecoration(
+                                labelText: 'Telefone com DDD',
+                                prefixIcon: Icon(Icons.phone_outlined),
+                              ),
+                              validator: (value) =>
+                                  (value ?? '')
+                                          .replaceAll(RegExp(r'\D'), '')
+                                          .length <
+                                      10
+                                  ? 'Informe um telefone com DDD.'
+                                  : null,
+                            ),
+                            const SizedBox(height: 12),
+                            DropdownButtonFormField<String>(
+                              initialValue: _collegeId,
+                              isExpanded: true,
+                              decoration: const InputDecoration(
+                                labelText: 'Faculdade',
+                                prefixIcon: Icon(Icons.school_outlined),
+                              ),
+                              items: colleges
+                                  .map(
+                                    (college) => DropdownMenuItem(
+                                      value: college.id,
+                                      child: Text(
+                                        '${college.name} · ${college.city}',
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                    ),
+                                  )
+                                  .toList(),
+                              onChanged: (value) =>
+                                  setState(() => _collegeId = value),
+                              validator: (value) => value == null
+                                  ? 'Selecione sua faculdade.'
+                                  : null,
+                            ),
+                            if (!_editing) ...[
+                              const SizedBox(height: 12),
+                              TextFormField(
+                                controller: _password,
+                                obscureText: _obscure,
+                                decoration: InputDecoration(
+                                  labelText: 'Senha (mínimo 6 caracteres)',
+                                  prefixIcon: const Icon(Icons.lock_outline),
+                                  suffixIcon: IconButton(
+                                    tooltip: _obscure
+                                        ? 'Mostrar senha'
+                                        : 'Ocultar senha',
+                                    onPressed: () =>
+                                        setState(() => _obscure = !_obscure),
+                                    icon: Icon(
+                                      _obscure
+                                          ? Icons.visibility_outlined
+                                          : Icons.visibility_off_outlined,
+                                    ),
+                                  ),
+                                ),
+                                validator: (value) => (value ?? '').length < 6
+                                    ? 'A senha deve ter pelo menos 6 caracteres.'
+                                    : null,
+                              ),
+                            ],
                           ],
-                        ],
+                        ),
                       ),
                     ),
                     if (documentsEnabled) ...[
                       const SizedBox(height: 14),
-                      SectionCard(
-                        title: 'Documentos',
-                        subtitle:
-                            'Arquivos ficam privados: apenas você e a equipe de '
-                            'revisão podem acessar.',
-                        child: Column(
-                          children: [
-                            if (demoMode) const _DemoPrivacyNotice(),
-                            ...DocumentType.values.map((type) {
-                              final picked = _picked[type];
-                              final matches = existingDocs
-                                  .where((doc) => doc.type == type)
-                                  .toList();
-                              final existing = matches.isEmpty
-                                  ? null
-                                  : matches.first;
-                              final fileName =
-                                  picked?.fileName ?? existing?.fileName;
-                              return Padding(
-                                padding: const EdgeInsets.only(bottom: 10),
-                                child: Row(
-                                  children: [
-                                    Icon(
-                                      picked != null || existing != null
-                                          ? Icons.check_circle_outline
-                                          : Icons.upload_file_outlined,
-                                      color: picked != null || existing != null
-                                          ? theme.colorScheme.primary
-                                          : theme.colorScheme.onSurfaceVariant,
-                                    ),
-                                    const SizedBox(width: 10),
-                                    Expanded(
-                                      child: Column(
-                                        crossAxisAlignment:
-                                            CrossAxisAlignment.start,
-                                        children: [
-                                          Text(
-                                            type.label,
-                                            style: theme.textTheme.bodyMedium
-                                                ?.copyWith(
-                                                  fontWeight: FontWeight.w600,
-                                                ),
-                                          ),
-                                          Text(
-                                            fileName ??
-                                                'Nenhum arquivo anexado',
-                                            style: theme.textTheme.bodySmall
-                                                ?.copyWith(
-                                                  color: theme
-                                                      .colorScheme
-                                                      .onSurfaceVariant,
-                                                ),
-                                            overflow: TextOverflow.ellipsis,
-                                          ),
-                                        ],
-                                      ),
-                                    ),
-                                    const SizedBox(width: 8),
-                                    TextButton(
-                                      onPressed: () => _pick(type),
-                                      child: Text(
+                      PendingChangeFields(
+                        operationKey: this,
+                        child: SectionCard(
+                          title: 'Documentos',
+                          subtitle:
+                              'Arquivos ficam privados: apenas você e a equipe de '
+                              'revisão podem acessar.',
+                          child: Column(
+                            children: [
+                              if (demoMode) const _DemoPrivacyNotice(),
+                              ...DocumentType.values.map((type) {
+                                final picked = _picked[type];
+                                final matches = existingDocs
+                                    .where((doc) => doc.type == type)
+                                    .toList();
+                                final existing = matches.isEmpty
+                                    ? null
+                                    : matches.first;
+                                final fileName =
+                                    picked?.fileName ?? existing?.fileName;
+                                return Padding(
+                                  padding: const EdgeInsets.only(bottom: 10),
+                                  child: Row(
+                                    children: [
+                                      Icon(
                                         picked != null || existing != null
-                                            ? 'Trocar'
-                                            : 'Anexar',
+                                            ? Icons.check_circle_outline
+                                            : Icons.upload_file_outlined,
+                                        color:
+                                            picked != null || existing != null
+                                            ? theme.colorScheme.primary
+                                            : theme
+                                                  .colorScheme
+                                                  .onSurfaceVariant,
                                       ),
-                                    ),
-                                  ],
-                                ),
-                              );
-                            }),
-                          ],
+                                      const SizedBox(width: 10),
+                                      Expanded(
+                                        child: Column(
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.start,
+                                          children: [
+                                            Text(
+                                              type.label,
+                                              style: theme.textTheme.bodyMedium
+                                                  ?.copyWith(
+                                                    fontWeight: FontWeight.w600,
+                                                  ),
+                                            ),
+                                            Text(
+                                              fileName ??
+                                                  'Nenhum arquivo anexado',
+                                              style: theme.textTheme.bodySmall
+                                                  ?.copyWith(
+                                                    color: theme
+                                                        .colorScheme
+                                                        .onSurfaceVariant,
+                                                  ),
+                                              overflow: TextOverflow.ellipsis,
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                      const SizedBox(width: 8),
+                                      TextButton(
+                                        onPressed: () => _pick(type),
+                                        child: Text(
+                                          picked != null || existing != null
+                                              ? 'Trocar'
+                                              : 'Anexar',
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                );
+                              }),
+                            ],
+                          ),
                         ),
                       ),
                     ],
                     if (!_editing) ...[
                       const SizedBox(height: 14),
-                      _ConsentTile(
-                        value: _consent,
-                        onChanged: (value) => setState(() => _consent = value),
+                      PendingChangeFields(
+                        operationKey: this,
+                        child: _ConsentTile(
+                          value: _consent,
+                          onChanged: (value) =>
+                              setState(() => _consent = value),
+                        ),
                       ),
                     ],
                     const SizedBox(height: 20),

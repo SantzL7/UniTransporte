@@ -269,7 +269,10 @@ AppData buildSeed(DateTime nowUtc) {
       (23 * 60 + 30) - (nowLocal.hour * 60 + nowLocal.minute);
   int returnOffset(int extra) {
     final capped = minutesToEndOfDay < 480 ? minutesToEndOfDay : 480;
-    return (capped < 180 ? 180 : capped) + extra;
+    // Perto da meia-noite preserva a data da chamada, mesmo com janela curta.
+    final desired = capped + extra;
+    final remaining = 24 * 60 - 1 - (nowLocal.hour * 60 + nowLocal.minute);
+    return desired.clamp(0, remaining);
   }
 
   final tomorrow = isoDate(nowLocal.add(const Duration(days: 1)));
@@ -558,29 +561,30 @@ AppData buildSeed(DateTime nowUtc) {
 
   final audit = [
     AuditEntry(
-      id: 'audit-1',
+      id: 'audit-seed-${nowUtc.microsecondsSinceEpoch}-1',
       actorId: admin.id,
-      actorName: admin.name,
-      action: 'Aprovar cadastro',
+      actorName: admin.role.label,
+      action: 'Carregar histórico fictício',
       entity: 'usuario',
       entityId: maria.id,
-      atUtc: nowUtc.subtract(const Duration(days: 2)),
-      details: 'Cadastro de Maria Souza aprovado.',
+      atUtc: nowUtc,
+      details:
+          'Dados fictícios de demonstração: cadastro previamente aprovado.',
     ),
     AuditEntry(
-      id: 'audit-2',
+      id: 'audit-seed-${nowUtc.microsecondsSinceEpoch}-2',
       actorId: admin.id,
-      actorName: admin.name,
-      action: 'Rejeitar cadastro',
+      actorName: admin.role.label,
+      action: 'Carregar histórico fictício',
       entity: 'usuario',
       entityId: bia.id,
-      atUtc: nowUtc.subtract(const Duration(days: 1)),
+      atUtc: nowUtc,
       details:
           'Motivo: Comprovante de matrícula ilegível. Reenvie o documento.',
     ),
   ];
 
-  return AppData(
+  final result = AppData(
     colleges: colleges,
     buses: buses,
     drivers: drivers,
@@ -594,6 +598,7 @@ AppData buildSeed(DateTime nowUtc) {
     notices: notices,
     audit: audit,
   );
+  return AppData.fromJson(result.toJson());
 }
 
 UserAccount _user({
@@ -656,8 +661,17 @@ List<int> _seedDocumentBytes(DocumentType type) =>
     utf8.encode('Documento fictício de demonstração: ${type.label}.');
 
 /// Grava no [DocumentStore] o conteúdo fictício dos documentos do seed.
-Future<void> storeSeedDocuments(AppData data, DocumentStore documents) async {
+Future<void> storeSeedDocuments(
+  AppData data,
+  DocumentStore documents, {
+  Set<String>? existingDocumentIds,
+  bool missingOnly = false,
+}) async {
   for (final doc in data.documents) {
+    if (existingDocumentIds != null && !existingDocumentIds.contains(doc.id)) {
+      continue;
+    }
+    if (missingOnly && await documents.get(doc.id) != null) continue;
     await documents.put(doc.id, _seedDocumentBytes(doc.type));
   }
 }
@@ -716,7 +730,9 @@ Future<AppData> seedInto(
   DocumentStore? documents,
 }) async {
   final seed = buildSeed(clock.nowUtc());
-  if (documents != null) await storeSeedDocuments(seed, documents);
+  store.markDemoFilesPending();
   await store.save(seed.encode());
+  if (documents != null) await storeSeedDocuments(seed, documents);
+  await store.completeDemoFiles();
   return seed;
 }

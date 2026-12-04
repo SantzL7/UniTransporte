@@ -79,6 +79,38 @@ service cloud.firestore {
       return getAfter(/databases/$(database)/documents/trips/$(tripId)).data;
     }
 
+    // IDs determinísticos permitem validar unicidade e relacionamentos no
+    // servidor. Dados anteriores são migrados pelo app antes de nova escrita.
+    function confirmationId(tripId, studentId) {
+      return tripId + '_' + studentId;
+    }
+
+    function callOpen(tripId) {
+      return exists(/databases/$(database)/documents/rollCalls/$(tripId))
+        && get(/databases/$(database)/documents/rollCalls/$(tripId)).data.status == 'open';
+    }
+
+    function callNotStarted(tripId) {
+      return !exists(/databases/$(database)/documents/rollCalls/$(tripId))
+        || get(/databases/$(database)/documents/rollCalls/$(tripId)).data.status == 'notStarted';
+    }
+
+    function serviceDay(trip) {
+      let start = timestamp.value(trip.serviceDate + 'T00:00:00-03:00');
+      return request.time >= start && request.time < start + duration.value(24, 'h');
+    }
+
+    function recent(value) {
+      return value is string
+        && timestamp.value(value) > request.time - duration.value(5, 'm')
+        && timestamp.value(value) < request.time + duration.value(5, 'm');
+    }
+
+    function sameRecordScope() {
+      return resource == null
+        || unchanged(['id', 'tripId', 'studentId', '_collegeId', '_driverId']);
+    }
+
     // ------------------------------------------------------ catálogo público
 
     match /public/catalogo {
@@ -160,7 +192,7 @@ service cloud.firestore {
     function selfAnonymized(userId) {
       let d = request.resource.data;
       return isOwnUser(userId)
-        && me().role == 'student'
+        && me().role in ['student', 'driver']
         && unchanged(['id', 'role', 'createdAtUtc'])
         && d.name == 'Titular excluído'
         && d.email == 'excluido-' + userId + '@removido.invalid'
@@ -180,6 +212,9 @@ service cloud.firestore {
       );
       allow write: if staff() || (
         signedIn()
+        && request.resource.data.keys().hasOnly(['id', 'name', 'role', 'status',
+             'collegeId', 'driverId', 'createdAtUtc', 'updatedAtUtc'])
+        && request.resource.data.id == userId
         && (getAfter(/databases/$(database)/documents/users/$(userId)).data.authUid == request.auth.uid
             || isOwnUser(userId))
         && request.resource.data.role == getAfter(/databases/$(database)/documents/users/$(userId)).data.role
@@ -217,21 +252,19 @@ service cloud.firestore {
     }
 
     // Registro de atividades: só a administração lê. Cada pessoa registra só
-    // as próprias ações, com a hora conferida pelo servidor (_updatedAt é a
-    // hora do servidor, e atUtc precisa estar a até 5 minutos dela). Nenhum
-    // registro pode ser alterado ou apagado, nem pela administração.
+    // as próprias ações. _updatedAt é a hora oficial conferida pelo servidor;
+    // atUtc é o horário declarado do evento e pode ser anterior (fila offline).
+    // Nenhum registro pode ser alterado ou apagado, nem pela administração.
     match /audit/{id} {
       allow read: if isAdmin();
       allow create: if request.resource.data.id == id
         && request.resource.data._updatedAt == request.time
-        && timestamp.value(request.resource.data.atUtc)
-             > request.time - duration.value(5, 'm')
-        && timestamp.value(request.resource.data.atUtc)
-             < request.time + duration.value(5, 'm')
-        && (staff()
-            || (hasAccount()
+        && request.resource.data.atUtc is string
+        && timestamp.value(request.resource.data.atUtc) is timestamp
+        && ((hasAccount()
                 && request.resource.data.actorId == me().userId)
-            || (signedIn()
+            || (!hasAccount() && signedIn()
+                && existsAfter(/databases/$(database)/documents/accounts/$(request.auth.uid))
                 && getAfter(/databases/$(database)/documents/accounts/$(request.auth.uid)).data.userId
                    == request.resource.data.actorId));
       allow update, delete: if false;
@@ -241,13 +274,28 @@ service cloud.firestore {
     match /documents/{id} {
       allow read: if isAdmin()
         || (hasAccount() && resource.data.ownerId == me().userId);
-      allow create, update: if staff() || (
+      allow create, update: if validDocument(id) && (staff() || (
         signedIn()
+        && request.resource.data.status == 'pending'
+        && request.resource.data.get('reviewNote', null) == null
+        && (resource == null || unchanged(['id', 'ownerId', 'type']))
         && getAfter(/databases/$(database)/documents/users/$(request.resource.data.ownerId)).data.authUid
            == request.auth.uid
-      );
+        && getAfter(/databases/$(database)/documents/users/$(request.resource.data.ownerId)).data.status
+           in ['pending', 'rejected']
+      ));
       allow delete: if isAdmin()
         || (hasAccount() && resource.data.ownerId == me().userId);
+    }
+
+    function validDocument(id) {
+      let d = request.resource.data;
+      return d.id == id && d.ownerId is string
+        && d.type in ['identity', 'enrollment', 'residence']
+        && d.status in ['pending', 'approved', 'rejected']
+        && d.fileName is string && d.fileName.size() > 0
+        && d.mimeType in ['application/pdf', 'image/jpeg', 'image/png', 'text/plain']
+        && d.sizeBytes is int && d.sizeBytes > 0 && d.sizeBytes <= 2 * 1024 * 1024;
     }
 
     // ------------------------------------------------------------- viagens
@@ -256,16 +304,44 @@ service cloud.firestore {
       allow read: if isAdmin()
         || (isDriver() && resource.data.driverId == me().driverId)
         || (isApprovedStudent() && resource.data.collegeId == me().collegeId);
-      allow create, delete: if staff();
-      allow update: if staff() || driverClosesTrip() || counterChange(tripId);
+      allow create: if staff() && validTrip(tripId) && (
+        bootstrapping() || request.resource.data.status != 'scheduled'
+        || validFutureSchedule());
+      allow delete: if staff();
+      allow update: if (staff() && validTrip(tripId)
+          && request.resource.data.seatLimit >= resource.data.get('_confirmed', 0)
+          && (unchanged(['serviceDate', 'departureTime', 'boardingDeadlineUtc'])
+              || request.resource.data.status != 'scheduled'
+              || validFutureSchedule()))
+        || driverClosesTrip(tripId) || counterChange(tripId);
+    }
+
+    function validTrip(tripId) {
+      let d = request.resource.data;
+      return d.id == tripId
+        && d.serviceDate is string && d.serviceDate.matches('[0-9]{4}-[0-9]{2}-[0-9]{2}')
+        && d.departureTime is string && d.departureTime.matches('([01][0-9]|2[0-3]):[0-5][0-9]')
+        && d.direction in ['outbound', 'inbound']
+        && d.status in ['scheduled', 'cancelled', 'completed']
+        && d.routeId is string && d.collegeId is string && d.driverId is string
+        && d.busId is string && d.seatLimit is int && d.seatLimit > 0;
+    }
+
+    function validFutureSchedule() {
+      let d = request.resource.data;
+      let departure = timestamp.value(d.serviceDate + 'T' + d.departureTime + ':00-03:00');
+      let deadline = timestamp.value(d.boardingDeadlineUtc);
+      return departure > request.time && deadline > request.time && deadline <= departure;
     }
 
     // Motorista encerra a chamada: a viagem passa a concluída.
-    function driverClosesTrip() {
+    function driverClosesTrip(tripId) {
       return isDriver()
         && resource.data.driverId == me().driverId
         && resource.data.status == 'scheduled'
         && request.resource.data.status == 'completed'
+        && callOpen(tripId)
+        && getAfter(/databases/$(database)/documents/rollCalls/$(tripId)).data.status == 'closed'
         && request.resource.data.diff(resource.data).affectedKeys()
              .hasOnly(['status', '_order', '_writer', '_updatedAt']);
     }
@@ -304,9 +380,9 @@ service cloud.firestore {
       allow read: if isAdmin()
         || (isApprovedStudent() && resource.data.studentId == me().userId)
         || (isDriver() && resource.data._driverId == me().driverId);
-      allow create, update: if staff()
-        || studentConfirmation(confId)
-        || driverWalkIn(confId);
+      allow create, update: if request.resource.data.id == confId
+        && confId == confirmationId(request.resource.data.tripId, request.resource.data.studentId)
+        && (staff() || studentConfirmation(confId) || driverWalkIn(confId));
       allow delete: if staff() || driverRemovesWalkIn(confId);
     }
 
@@ -348,6 +424,7 @@ service cloud.firestore {
         && trip.collegeId == me().collegeId
         && trip.status == 'scheduled'
         && request.time < timestamp.value(trip.boardingDeadlineUtc)
+        && callNotStarted(data.tripId)
         && sameTripScope(trip)
         && counterFollows(data.tripId, confId);
     }
@@ -360,9 +437,14 @@ service cloud.firestore {
         && data.id == confId
         && trip.driverId == me().driverId
         && trip.status == 'scheduled'
+        && callOpen(data.tripId)
+        && serviceDay(trip)
         && data.walkIn == true
         && data.status == 'confirmed'
-        && (resource == null || resource.data.tripId == data.tripId)
+        && sameRecordScope()
+        && get(/databases/$(database)/documents/publicProfiles/$(data.studentId)).data.role == 'student'
+        && get(/databases/$(database)/documents/publicProfiles/$(data.studentId)).data.status == 'approved'
+        && get(/databases/$(database)/documents/publicProfiles/$(data.studentId)).data.collegeId == trip.collegeId
         && sameTripScope(trip)
         && counterFollows(data.tripId, confId);
     }
@@ -372,6 +454,7 @@ service cloud.firestore {
       return isDriver()
         && trip.driverId == me().driverId
         && trip.status == 'scheduled'
+        && callOpen(resource.data.tripId)
         && resource.data.get('walkIn', false) == true
         && (resource.data.status != 'confirmed'
             || (tripAfter(resource.data.tripId)._lastConfirmation == confId
@@ -384,14 +467,24 @@ service cloud.firestore {
       allow read: if isAdmin()
         || (isApprovedStudent() && resource.data.studentId == me().userId)
         || (isDriver() && resource.data._driverId == me().driverId);
-      allow create, update: if staff() || (
+      allow create, update: if request.resource.data.id == id
+        && id == confirmationId(request.resource.data.tripId, request.resource.data.studentId)
+        && (staff() || (
         isDriver()
         && tripOf(request.resource.data.tripId).driverId == me().driverId
         && tripOf(request.resource.data.tripId).status == 'scheduled'
+        && callOpen(request.resource.data.tripId)
+        && sameRecordScope()
+        && request.resource.data.updatedBy == me().userId
+        && request.resource.data.status in ['present', 'absent']
+        && getAfter(/databases/$(database)/documents/confirmations/$(id)).data.status == 'confirmed'
         && sameTripScope(tripOf(request.resource.data.tripId))
-      );
+      ));
       allow delete: if staff() || (
         isDriver() && tripOf(resource.data.tripId).driverId == me().driverId
+        && callOpen(resource.data.tripId)
+        && get(/databases/$(database)/documents/confirmations/$(id)).data.get('walkIn', false) == true
+        && !existsAfter(/databases/$(database)/documents/confirmations/$(id))
       );
     }
 
@@ -401,12 +494,28 @@ service cloud.firestore {
       allow read: if isAdmin()
         || (isDriver() && resource.data._driverId == me().driverId)
         || (isApprovedStudent() && resource.data._collegeId == me().collegeId);
-      allow create, update: if staff() || (
+      allow create, update: if request.resource.data.id == id
+        && request.resource.data.tripId == id
+        && (staff() || (
         isDriver()
         && tripOf(request.resource.data.tripId).driverId == me().driverId
+        && tripOf(id).status == 'scheduled'
+        && serviceDay(tripOf(id))
+        && validCallTransition(id)
         && sameTripScope(tripOf(request.resource.data.tripId))
-      );
+      ));
       allow delete: if isAdmin();
+    }
+
+    function validCallTransition(tripId) {
+      let d = request.resource.data;
+      return (resource == null && d.status == 'open'
+               && d.openedBy == me().userId && recent(d.openedAtUtc)
+               && d.get('closedBy', null) == null && d.get('closedAtUtc', null) == null)
+        || (resource != null && resource.data.status == 'open' && d.status == 'closed'
+            && unchanged(['id', 'tripId', 'openedBy', 'openedAtUtc', '_collegeId', '_driverId'])
+            && d.closedBy == me().userId && recent(d.closedAtUtc)
+            && tripAfter(tripId).status == 'completed');
     }
 
     // Qualquer outra coleção: fechada.

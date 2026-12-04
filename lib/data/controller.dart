@@ -8,13 +8,14 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_riverpod/legacy.dart';
 
 import '../core/config.dart';
+import '../core/telemetry.dart';
 import 'auth_gateway.dart';
-import 'backend.dart';
+import 'transport_repository.dart';
 import 'models.dart';
 import 'store.dart';
 
 /// Injetado no `main` com os dados já carregados do armazenamento local.
-final backendProvider = Provider<LocalBackend>(
+final backendProvider = Provider<TransportRepository>(
   (ref) => throw UnimplementedError('backendProvider não foi inicializado.'),
 );
 
@@ -24,11 +25,19 @@ final authGatewayProvider = Provider<AuthGateway>(
   (ref) => LocalAuthGateway(ref.watch(backendProvider)),
 );
 
+final telemetryProvider = Provider<TelemetryService>(
+  (ref) => const NoopTelemetry(),
+);
+
 /// Mantém a sessão em memória e notifica a interface após cada mutação.
 /// O `ChangeNotifierProvider` garante que todas as telas leiam o mesmo
 /// controlador e sejam reconstruídas quando o backend muda.
 class AppController extends ChangeNotifier {
-  AppController(this.backend, this.auth) {
+  AppController(
+    this.backend,
+    this.auth, [
+    this.telemetry = const NoopTelemetry(),
+  ]) {
     // Sessão salva pelo provedor (Firebase Auth): reabre já logado.
     final restored = auth.restoredEmail;
     if (restored != null) {
@@ -41,15 +50,59 @@ class AppController extends ChangeNotifier {
     // Alteração feita em outro aparelho: reconstrói as telas.
     _remote = backend.changes.listen((_) {
       _revision++;
-      notifyListeners();
+      _notify();
     });
+    _sync = backend.store.syncChanges.listen((_) => notifyListeners());
+    _errors = backend.persistErrors.listen((error) {
+      lastPersistenceError = error;
+      _notify();
+    });
+    unawaited(_restoreTelemetry());
   }
 
-  final LocalBackend backend;
+  final TransportRepository backend;
   final AuthGateway auth;
+  final TelemetryService telemetry;
   String? _sessionUserId;
   int _revision = 0;
   StreamSubscription<void>? _remote;
+  StreamSubscription<SyncState>? _sync;
+  StreamSubscription<Object>? _errors;
+  int _writes = 0;
+  bool _disposed = false;
+  bool isRefreshing = false;
+  Object? lastLoadError;
+  Object? lastPersistenceError;
+  _PendingMutation? _unconfirmed;
+  final Map<Object, Object?> _recovered = {};
+  final Map<Object, Future<dynamic>> _inFlightCommands = {};
+  String? _deletionAuthorizedFor;
+
+  bool get pendingWrites => _writes > 0;
+  bool get isFromCache => backend.store.syncState.isFromCache;
+  bool get hasPendingSync =>
+      backend.store.syncState.hasPendingWrites ||
+      backend.hasPendingFiles ||
+      _unconfirmed != null;
+  bool get telemetryAvailable => telemetry.available;
+  bool get telemetryEnabled => telemetry.enabled;
+  bool get supportsGoogleSignIn => auth.supportsGoogleSignIn;
+  bool get usesGoogleIdentity => auth.usesGoogleIdentity;
+  bool hasRecoveredResultFor(Object key) => _recovered.containsKey(key);
+  bool get hasUnconfirmedChanges => _unconfirmed != null;
+  bool get canDeleteOwnAccount =>
+      currentUser != null &&
+      (currentUser!.role != UserRole.admin ||
+          backend.data.users.any(
+            (user) =>
+                user.id != currentUser!.id &&
+                user.role == UserRole.admin &&
+                user.status == AccountStatus.approved,
+          ));
+
+  void _notify() {
+    if (!_disposed) super.notifyListeners();
+  }
 
   int get revision => _revision;
 
@@ -58,9 +111,156 @@ class AppController extends ChangeNotifier {
 
   @override
   void dispose() {
+    _disposed = true;
     _remote?.cancel();
+    _sync?.cancel();
+    _errors?.cancel();
     super.dispose();
   }
+
+  Future<void> _restoreTelemetry() async {
+    try {
+      await telemetry.setConsent(currentUser?.telemetryAllowed ?? false);
+    } on Object {
+      // Falha no diagnóstico opcional não impede a sessão.
+    }
+  }
+
+  Future<void> setTelemetryConsent(bool allowed) async {
+    final user = currentUser;
+    if (user == null) {
+      throw const AppException('Sessão encerrada.', code: 'unauthenticated');
+    }
+    // Revogar interrompe a coleta imediatamente, mesmo sem conexão.
+    if (!allowed) await telemetry.setConsent(false);
+    await mutateAndPersist(
+      () => backend.setTelemetryConsent(user.id, allowed),
+      operationKey: 'telemetry-consent:${user.id}:$allowed',
+    );
+    await telemetry.setConsent(allowed);
+    _notify();
+  }
+
+  Future<void> refreshData() async {
+    if (isRefreshing) return;
+    if (_unconfirmed != null || pendingWrites) {
+      throw const AppException(
+        'Confirme as alterações pendentes antes de atualizar.',
+      );
+    }
+    isRefreshing = true;
+    lastLoadError = null;
+    _notify();
+    try {
+      await telemetry
+          .trace('refresh_data', () => backend.reloadFromStore())
+          .timeout(const Duration(seconds: 20));
+    } catch (error) {
+      lastLoadError = error;
+      rethrow;
+    } finally {
+      isRefreshing = false;
+      _notify();
+    }
+  }
+
+  Future<T> _saving<T>(Future<T> Function() operation) async {
+    _writes++;
+    _notify();
+    try {
+      return await operation();
+    } finally {
+      _writes--;
+      _notify();
+    }
+  }
+
+  /// O mesmo formulário compartilha a operação em andamento, inclusive antes
+  /// de chegar à persistência (por exemplo, durante a criação no Auth).
+  Future<T> _singleFlight<T>(Object key, Future<T> Function() operation) {
+    final existing = _inFlightCommands[key];
+    if (existing != null) return existing.then((value) => value as T);
+    final completion = Completer<T>();
+    _inFlightCommands[key] = completion.future;
+    Future<T>.sync(operation).then(
+      (value) {
+        _inFlightCommands.remove(key);
+        completion.complete(value);
+      },
+      onError: (Object error, StackTrace stack) {
+        _inFlightCommands.remove(key);
+        completion.completeError(error, stack);
+      },
+    );
+    return completion.future;
+  }
+
+  Future<void> _flush() => backend
+      .flush(throwOnError: true)
+      .timeout(
+        const Duration(seconds: 20),
+        onTimeout: () => throw const AppException(
+          'A gravação ainda não foi confirmada. Verifique a conexão e tente novamente.',
+          code: 'pending-sync',
+        ),
+      );
+
+  /// Mantém o resultado do comando enquanto o servidor não confirma a gravação.
+  /// Repetir Salvar com a mesma chave nunca cria uma segunda entidade.
+  Future<T> mutateAndPersist<T>(
+    T Function() action, {
+    Object? operationKey,
+  }) async {
+    if (operationKey != null && _recovered.containsKey(operationKey)) {
+      return _recovered.remove(operationKey) as T;
+    }
+    final previous = _unconfirmed;
+    if (previous != null) {
+      if (operationKey == null || previous.key != operationKey) {
+        throw const AppException(
+          'Há uma gravação pendente. Use Tentar novamente antes de outra alteração.',
+          code: 'pending-sync',
+        );
+      }
+      await retryPersistence(rememberResult: false);
+      return previous.result as T;
+    }
+    return _saving(() async {
+      // Validações síncronas não viram falhas globais de persistência.
+      final result = action();
+      _revision++;
+      _unconfirmed = _PendingMutation(operationKey, result);
+      _notify();
+      try {
+        await telemetry.trace('persist_changes', _flush);
+        _unconfirmed = null;
+        lastPersistenceError = null;
+        return result;
+      } catch (error) {
+        lastPersistenceError = error;
+        rethrow;
+      }
+    });
+  }
+
+  Future<void> retryPersistence({bool rememberResult = true}) =>
+      _saving(() async {
+        final previous = _unconfirmed;
+        try {
+          await backend.retryPersistence().timeout(const Duration(seconds: 20));
+          if (rememberResult &&
+              previous?.key != null &&
+              previous!.key is! String) {
+            _recovered[previous.key!] = previous.result;
+          }
+          _unconfirmed = null;
+          lastPersistenceError = null;
+          _revision++;
+        } catch (error) {
+          lastPersistenceError = error;
+          rethrow;
+        }
+      });
 
   UserAccount? get currentUser {
     final id = _sessionUserId;
@@ -81,11 +281,11 @@ class AppController extends ChangeNotifier {
   Future<bool> refreshEmailVerification() async {
     await auth.reloadAccount();
     _revision++;
-    notifyListeners();
+    _notify();
     return auth.emailVerified;
   }
 
-  Future<void> signIn(String email, String password) async {
+  Future<void> signIn(String email, String password) => _saving(() async {
     final UserAccount user;
     if (auth.isLocal) {
       user = backend.authenticate(email, password);
@@ -101,9 +301,40 @@ class AppController extends ChangeNotifier {
     }
     _sessionUserId = user.id;
     backend.recordSession(user.id, signIn: true);
+    await _restoreTelemetry();
     _revision++;
-    notifyListeners();
-  }
+    _notify();
+  });
+
+  Future<void> signInWithGoogle() => _saving(() async {
+    await auth.signInWithGoogle();
+    try {
+      await backend.reloadFromStore();
+      final email = auth.currentEmail;
+      if (email == null) {
+        throw const AppException('A conta Google não informou e-mail.');
+      }
+      final user = backend.accountForEmail(email);
+      _sessionUserId = user.id;
+      if (user.mustChangePassword) {
+        await mutateAndPersist(() => backend.markPasswordChanged(user.id));
+      }
+      backend.recordSession(user.id, signIn: true);
+      await _flush();
+      await _restoreTelemetry();
+      _revision++;
+      _notify();
+    } catch (_) {
+      await auth.signOut();
+      _sessionUserId = null;
+      try {
+        await backend.reloadFromStore();
+      } catch (_) {
+        backend.data.replaceWith(AppData.empty());
+      }
+      rethrow;
+    }
+  });
 
   UserAccount? _accountOrBootstrap(String email) {
     try {
@@ -135,6 +366,17 @@ class AppController extends ChangeNotifier {
   }
 
   Future<void> signOut() async {
+    if (_unconfirmed != null) {
+      throw const AppException(
+        'Confirme ou recupere as alterações pendentes antes de sair.',
+        code: 'pending-sync',
+      );
+    }
+    try {
+      await telemetry.setConsent(false);
+    } on Object {
+      /* opcional */
+    }
     final leaving = _sessionUserId;
     if (leaving != null) {
       try {
@@ -145,10 +387,18 @@ class AppController extends ChangeNotifier {
       }
     }
     _sessionUserId = null;
+    _deletionAuthorizedFor = null;
+    _recovered.clear();
     _revision++;
-    notifyListeners();
+    _notify();
     await auth.signOut();
-    if (!auth.isLocal) await backend.reloadFromStore();
+    if (!auth.isLocal) {
+      try {
+        await backend.reloadFromStore();
+      } catch (_) {
+        backend.data.replaceWith(AppData.empty());
+      }
+    }
   }
 
   /// Cadastro público de estudante: valida no backend, cria a credencial no
@@ -161,51 +411,87 @@ class AppController extends ChangeNotifier {
     required String collegeId,
     required List<PickedDocument> documents,
     bool privacyConsent = false,
-  }) async {
-    UserAccount register({bool dryRun = false, String? authUid}) =>
-        backend.registerStudent(
-          name: name,
-          email: email,
-          phone: phone,
-          password: password,
-          collegeId: collegeId,
-          documents: documents,
-          dryRun: dryRun,
-          privacyConsent: privacyConsent,
-          authUid: authUid,
+    Object? operationKey,
+  }) => _singleFlight(
+    operationKey ?? 'register:${email.trim().toLowerCase()}',
+    () => _saving(() async {
+      final key = operationKey ?? 'register:${email.trim().toLowerCase()}';
+      if (_unconfirmed?.key == key || _recovered.containsKey(key)) {
+        final student = await mutateAndPersist<UserAccount>(
+          () => throw StateError('Comando já executado.'),
+          operationKey: key,
         );
-
-    if (auth.isLocal) {
-      final student = mutate(register);
-      await signIn(student.email, password);
-      return student;
-    }
-    final draft = register(dryRun: true);
-    final uid = await auth.createAccount(draft.email, password);
-    await auth.signIn(draft.email, password);
-    try {
-      // Com a conta criada, carrega o que ela pode ler e valida de novo.
-      await backend.reloadFromStore();
-      final student = mutate(() => register(authUid: uid));
-      // Grava o cadastro e recarrega já com o perfil de estudante.
-      await backend.flush();
-      await backend.reloadFromStore();
-      _sessionUserId = student.id;
-      _revision++;
-      notifyListeners();
-      // Melhor esforço: o cadastro vale mesmo se o envio do link falhar.
-      try {
-        await auth.sendEmailVerification();
-      } on Object {
-        // O Perfil permite reenviar depois.
+        _sessionUserId = student.id;
+        if (!auth.isLocal) await backend.reloadFromStore();
+        try {
+          await auth.sendEmailVerification();
+        } on Object {
+          /* pode reenviar no Perfil */
+        }
+        _notify();
+        return student;
       }
-      return student;
-    } on Object {
-      await signOut();
-      await auth.discardAccount(draft.email, password);
-      rethrow;
-    }
-  }
+      if (_unconfirmed != null) {
+        throw const AppException(
+          'Confirme a gravação pendente antes de criar outra conta.',
+        );
+      }
+      UserAccount register({bool dryRun = false, String? authUid}) =>
+          backend.registerStudent(
+            name: name,
+            email: email,
+            phone: phone,
+            password: password,
+            collegeId: collegeId,
+            documents: documents,
+            dryRun: dryRun,
+            privacyConsent: privacyConsent,
+            authUid: authUid,
+          );
+
+      if (auth.isLocal) {
+        final student = await mutateAndPersist(register, operationKey: key);
+        await signIn(student.email, password);
+        return student;
+      }
+      final draft = register(dryRun: true);
+      final uid = await auth.createAccount(draft.email, password);
+      await auth.signIn(draft.email, password);
+      var committed = false;
+      try {
+        // Com a conta criada, carrega o que ela pode ler e valida de novo.
+        await backend.reloadFromStore();
+        final student = await mutateAndPersist(
+          () => register(authUid: uid),
+          operationKey: key,
+        );
+        committed = true;
+        _recovered[key] = student;
+        _sessionUserId = student.id;
+        // Grava o cadastro e recarrega já com o perfil de estudante.
+        await backend.flush(throwOnError: true);
+        await backend.reloadFromStore();
+        _sessionUserId = student.id;
+        _revision++;
+        _notify();
+        // Melhor esforço: o cadastro vale mesmo se o envio do link falhar.
+        try {
+          await auth.sendEmailVerification();
+        } on Object {
+          // O Perfil permite reenviar depois.
+        }
+        _recovered.remove(key);
+        return student;
+      } on Object {
+        // Não apaga uma credencial se a gravação pode estar na fila offline.
+        if (!committed && _unconfirmed == null) {
+          await signOut();
+          await auth.discardAccount(draft.email, password);
+        }
+        rethrow;
+      }
+    }),
+  );
 
   /// Motorista criado pelo administrador: a credencial vai para o provedor
   /// sem trocar a sessão do admin.
@@ -216,52 +502,80 @@ class AppController extends ChangeNotifier {
     required String email,
     required String password,
     required bool active,
-  }) async {
-    final adminId = currentUser?.id;
-    if (adminId == null) {
-      throw const AppException('Sessão encerrada.', code: 'unauthenticated');
-    }
-    Driver create({bool dryRun = false, String? authUid}) =>
-        backend.createDriver(
-          adminId: adminId,
-          name: name,
-          phone: phone,
-          license: license,
-          email: email,
-          password: password,
-          active: active,
-          dryRun: dryRun,
-          authUid: authUid,
+    Object? operationKey,
+  }) => _singleFlight(
+    operationKey ?? 'create-driver:${email.trim().toLowerCase()}',
+    () => _saving(() async {
+      final key = operationKey ?? 'create-driver:${email.trim().toLowerCase()}';
+      if (_unconfirmed?.key == key || _recovered.containsKey(key)) {
+        return mutateAndPersist<Driver>(
+          () => throw StateError('Comando já executado.'),
+          operationKey: key,
         );
+      }
+      if (_unconfirmed != null) {
+        throw const AppException(
+          'Confirme a gravação pendente antes de cadastrar outro motorista.',
+        );
+      }
+      final adminId = currentUser?.id;
+      if (adminId == null) {
+        throw const AppException('Sessão encerrada.', code: 'unauthenticated');
+      }
+      Driver create({bool dryRun = false, String? authUid}) =>
+          backend.createDriver(
+            adminId: adminId,
+            name: name,
+            phone: phone,
+            license: license,
+            email: email,
+            password: password,
+            active: active,
+            dryRun: dryRun,
+            authUid: authUid,
+          );
 
-    if (auth.isLocal) return mutate<Driver>(create);
-    create(dryRun: true);
-    final uid = await auth.createAccount(email, password);
-    try {
-      final driver = mutate<Driver>(() => create(authUid: uid));
-      return driver;
-    } on Object {
-      await auth.discardAccount(email, password);
-      rethrow;
-    }
-  }
+      if (auth.isLocal) {
+        return mutateAndPersist<Driver>(create, operationKey: key);
+      }
+      create(dryRun: true);
+      final uid = await auth.createAccount(email, password);
+      try {
+        final driver = await mutateAndPersist<Driver>(
+          () => create(authUid: uid),
+          operationKey: key,
+        );
+        return driver;
+      } on Object {
+        if (_unconfirmed == null) await auth.discardAccount(email, password);
+        rethrow;
+      }
+    }),
+  );
 
   Future<void> changePassword({
     required String currentPassword,
     required String newPassword,
+    Object? operationKey,
   }) async {
     final user = currentUser;
     if (user == null) {
       throw const AppException('Sessão encerrada.', code: 'unauthenticated');
     }
-    LocalBackend.validateNewPassword(newPassword);
+    final key = operationKey ?? 'password:${user.id}';
+    if (_unconfirmed?.key == key || _recovered.containsKey(key)) {
+      await mutateAndPersist<void>(() {}, operationKey: key);
+      return;
+    }
+    PasswordPolicy.validateNewPassword(newPassword);
     if (auth.isLocal) {
-      mutate(
+      await mutateAndPersist(
         () => backend.changePassword(
           userId: user.id,
           currentPassword: currentPassword,
           newPassword: newPassword,
         ),
+        operationKey: key,
       );
       return;
     }
@@ -270,17 +584,21 @@ class AppController extends ChangeNotifier {
       currentPassword: currentPassword,
       newPassword: newPassword,
     );
-    mutate(() => backend.markPasswordChanged(user.id));
+    await mutateAndPersist(
+      () => backend.markPasswordChanged(user.id),
+      operationKey: key,
+    );
   }
 
   /// Administração atende o pedido de exclusão de dados (LGPD).
-  void completeDataDeletion(String userId) {
+  Future<void> completeDataDeletion(String userId) async {
     final adminId = currentUser?.id;
     if (adminId == null) {
       throw const AppException('Sessão encerrada.', code: 'unauthenticated');
     }
-    mutate(
+    await mutateAndPersist(
       () => backend.completeDataDeletion(adminId: adminId, userId: userId),
+      operationKey: 'delete-data:$userId',
     );
   }
 
@@ -288,56 +606,88 @@ class AppController extends ChangeNotifier {
 
   /// O estudante exclui a própria conta (revoga o consentimento): confirma a
   /// senha, apaga os dados pessoais e, por último, a conta de acesso.
-  Future<void> deleteOwnAccount(String password) async {
+  Future<void> deleteOwnAccount(String password) => _saving(() async {
     final user = currentUser;
     if (user == null) {
       throw const AppException('Sessão encerrada.', code: 'unauthenticated');
     }
-    await auth.verifyPassword(user.email, password);
-    mutate(() => backend.deleteOwnAccount(user.id));
+    if (_deletionAuthorizedFor != user.id) {
+      if (usesGoogleIdentity) {
+        await auth.reauthenticateGoogle();
+      } else {
+        await auth.verifyPassword(auth.currentEmail ?? user.email, password);
+      }
+      _deletionAuthorizedFor = user.id;
+    }
+    try {
+      await telemetry.setConsent(false);
+    } on Object {
+      /* opcional */
+    }
+    if (user.anonymizedAtUtc == null) {
+      await mutateAndPersist(
+        () => backend.deleteOwnAccount(user.id),
+        operationKey: 'delete-own:${user.id}',
+      );
+    } else if (_unconfirmed != null) {
+      await retryPersistence(rememberResult: false);
+    }
     // Só remove a conta de acesso depois de os dados saírem do servidor.
     await backend.flush(throwOnError: true);
     await auth.deleteCurrentAccount();
+    _deletionAuthorizedFor = null;
     _sessionUserId = null;
     _revision++;
-    notifyListeners();
+    _notify();
     await auth.signOut();
     if (!auth.isLocal) await backend.reloadFromStore();
-  }
+  });
 
   /// Pedido do titular para excluir os próprios dados (LGPD).
-  void requestDataDeletion() {
+  Future<void> requestDataDeletion() async {
     final user = currentUser;
     if (user == null) {
       throw const AppException('Sessão encerrada.', code: 'unauthenticated');
     }
-    mutate(() => backend.requestDataDeletion(user.id));
+    await mutateAndPersist(
+      () => backend.requestDataDeletion(user.id),
+      operationKey: 'request-deletion:${user.id}',
+    );
   }
 
   /// Restaura os dados fictícios (modo demonstração).
-  Future<void> resetDemo() async {
+  Future<void> resetDemo() => _saving(() async {
     final adminId = currentUser?.id;
     if (adminId == null) {
       throw const AppException('Sessão encerrada.', code: 'unauthenticated');
     }
     await backend.resetDemo(adminId);
     _revision++;
-    notifyListeners();
-  }
+    _notify();
+  });
 
   /// Executa uma mutação do backend e notifica a interface uma única vez.
   T mutate<T>(T Function() action) {
     final result = action();
     _revision++;
-    notifyListeners();
+    _notify();
     return result;
   }
 }
 
 final appControllerProvider = ChangeNotifierProvider<AppController>(
-  (ref) =>
-      AppController(ref.watch(backendProvider), ref.watch(authGatewayProvider)),
+  (ref) => AppController(
+    ref.watch(backendProvider),
+    ref.watch(authGatewayProvider),
+    ref.watch(telemetryProvider),
+  ),
 );
+
+class _PendingMutation {
+  const _PendingMutation(this.key, this.result);
+  final Object? key;
+  final Object? result;
+}
 
 /// Catálogo administrativo do usuário logado, validado pelo backend.
 /// Usa `read` para poder ser chamado também em callbacks; as telas já

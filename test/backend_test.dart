@@ -758,6 +758,8 @@ void main() {
           .documentsFor(requesterId: student.id, studentId: student.id)
           .first;
       expect(backend.data.encode(), isNot(contains('Documento fictício')));
+      // Upload só é concluído depois que os metadados autorizam o arquivo.
+      await backend.flush(throwOnError: true);
       final bytes = await backend.documentContent(
         requesterId: _admin,
         documentId: doc.id,

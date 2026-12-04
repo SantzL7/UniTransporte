@@ -673,14 +673,16 @@ class _StudentTripActions extends ConsumerWidget {
       );
     }
 
-    void confirm() {
+    Future<void> confirm() async {
       try {
-        controller.mutate(
+        await controller.mutateAndPersist(
           () => backend.confirmTrip(studentId: user.id, tripId: trip.id),
+          operationKey: 'confirm:${trip.id}:${user.id}',
         );
+        if (!context.mounted) return;
         showSuccessSnack(context, '${trip.direction.label} confirmada.');
       } on Object catch (error) {
-        showErrorSnack(context, error);
+        if (context.mounted) showErrorSnack(context, error);
       }
     }
 
@@ -696,15 +698,17 @@ class _StudentTripActions extends ConsumerWidget {
       );
       if (!confirmed || !context.mounted) return;
       try {
-        controller.mutate(
+        await controller.mutateAndPersist(
           () => backend.cancelConfirmation(studentId: user.id, tripId: trip.id),
+          operationKey: 'cancel-confirmation:${trip.id}:${user.id}',
         );
+        if (!context.mounted) return;
         showSuccessSnack(
           context,
           '${trip.direction.label} cancelada. Você pode reconfirmar dentro do prazo.',
         );
       } on Object catch (error) {
-        showErrorSnack(context, error);
+        if (context.mounted) showErrorSnack(context, error);
       }
     }
 
@@ -739,7 +743,7 @@ class _StudentTripActions extends ConsumerWidget {
                 ?.copyWith(fontWeight: FontWeight.w600),
           ),
           TextButton(
-            onPressed: cancel,
+            onPressed: controller.pendingWrites ? null : cancel,
             child: Text('Cancelar ${trip.direction.label.toLowerCase()}'),
           ),
         ],
@@ -749,7 +753,7 @@ class _StudentTripActions extends ConsumerWidget {
     return SizedBox(
       width: double.infinity,
       child: FilledButton.icon(
-        onPressed: confirm,
+        onPressed: controller.pendingWrites ? null : confirm,
         icon: Icon(
           trip.direction == TripDirection.outbound
               ? Icons.wb_sunny_outlined

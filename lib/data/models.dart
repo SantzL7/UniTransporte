@@ -254,9 +254,9 @@ class BusRoute {
     required this.origin,
     required this.destination,
     required this.collegeId,
-    required this.stops,
+    required List<Stop> stops,
     this.active = true,
-  });
+  }) : stops = List.unmodifiable(stops);
 
   final String id;
   final String name;
@@ -428,6 +428,8 @@ class UserAccount {
     this.deletionRequestedAtUtc,
     this.anonymizedAtUtc,
     this.mustChangePassword = false,
+    this.telemetryAllowed = false,
+    this.telemetryConsentAtUtc,
   });
 
   /// Quando os dados pessoais foram excluídos (o cadastro fica anônimo, só
@@ -436,6 +438,9 @@ class UserAccount {
 
   /// Senha definida pela administração: o titular troca no primeiro acesso.
   final bool mustChangePassword;
+
+  final bool telemetryAllowed;
+  final DateTime? telemetryConsentAtUtc;
 
   /// Conta correspondente no Firebase Auth (vínculo usado pelas regras).
   final String? authUid;
@@ -480,10 +485,14 @@ class UserAccount {
     String? authUid,
     DateTime? deletionRequestedAtUtc,
     bool? mustChangePassword,
+    bool? telemetryAllowed,
+    DateTime? telemetryConsentAtUtc,
   }) => UserAccount(
     id: id,
     anonymizedAtUtc: anonymizedAtUtc,
     mustChangePassword: mustChangePassword ?? this.mustChangePassword,
+    telemetryAllowed: telemetryAllowed ?? this.telemetryAllowed,
+    telemetryConsentAtUtc: telemetryConsentAtUtc ?? this.telemetryConsentAtUtc,
     authUid: authUid ?? this.authUid,
     privacyConsentAtUtc: privacyConsentAtUtc,
     deletionRequestedAtUtc:
@@ -530,6 +539,9 @@ class UserAccount {
     if (anonymizedAtUtc != null)
       'anonymizedAtUtc': _dateToJson(anonymizedAtUtc!),
     if (mustChangePassword) 'mustChangePassword': true,
+    'telemetryAllowed': telemetryAllowed,
+    if (telemetryConsentAtUtc != null)
+      'telemetryConsentAtUtc': _dateToJson(telemetryConsentAtUtc!),
   };
 
   factory UserAccount.fromJson(Map<String, Object?> json) => UserAccount(
@@ -545,6 +557,10 @@ class UserAccount {
         ? null
         : _dateFromJson(json['anonymizedAtUtc']),
     mustChangePassword: json['mustChangePassword'] == true,
+    telemetryAllowed: json['telemetryAllowed'] == true,
+    telemetryConsentAtUtc: json['telemetryConsentAtUtc'] == null
+        ? null
+        : _dateFromJson(json['telemetryConsentAtUtc']),
     name: json['name']! as String,
     email: json['email']! as String,
     phone: json['phone']! as String,
@@ -943,7 +959,7 @@ class AppData {
   /// - 1: conteúdo dos documentos embutido e prazos convertidos com o fuso
   ///   do aparelho (3h de atraso em aparelhos no Brasil).
   /// - 2: documentos em [DocumentStore] e prazos em UTC corretos.
-  static const schemaVersion = 2;
+  static const schemaVersion = 3;
 
   /// Conteúdo (base64) de documentos lidos de um formato antigo, que ainda
   /// precisa ser movido para o [DocumentStore]. Não é salvo de volta.
@@ -1025,6 +1041,14 @@ class AppData {
         (json[key] as List<Object?>? ?? const [])
             .map((item) => build(item! as Map<String, Object?>))
             .toList();
+    List<T> canonical<T>(String key, T Function(Map<String, Object?>) build) =>
+        (json[key] as List<Object?>? ?? const []).map((item) {
+          final row = Map<String, Object?>.from(item! as Map);
+          row['id'] = key == 'rollCalls'
+              ? row['tripId']
+              : '${row['tripId']}_${row['studentId']}';
+          return build(row);
+        }).toList();
     final version = json['version'] as int? ?? 1;
     final trips = parse('trips', Trip.fromJson);
     final legacyContents = <String, String>{};
@@ -1051,9 +1075,9 @@ class AppData {
       trips: trips,
       users: parse('users', UserAccount.fromJson),
       documents: parse('documents', StudentDocument.fromJson),
-      confirmations: parse('confirmations', Confirmation.fromJson),
-      attendances: parse('attendances', Attendance.fromJson),
-      rollCalls: parse('rollCalls', RollCall.fromJson),
+      confirmations: canonical('confirmations', Confirmation.fromJson),
+      attendances: canonical('attendances', Attendance.fromJson),
+      rollCalls: canonical('rollCalls', RollCall.fromJson),
       notices: parse('notices', Notice.fromJson),
       audit: parse('audit', AuditEntry.fromJson),
     );

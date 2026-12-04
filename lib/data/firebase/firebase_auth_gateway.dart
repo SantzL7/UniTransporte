@@ -1,5 +1,8 @@
 import 'package:firebase_auth/firebase_auth.dart';
+import 'package:flutter/foundation.dart';
+import 'package:google_sign_in/google_sign_in.dart';
 
+import '../../core/config.dart';
 import '../auth_gateway.dart';
 import '../store.dart';
 
@@ -10,11 +13,68 @@ import '../store.dart';
 /// - Contas novas são criadas numa segunda instância do Firebase
 ///   ([_creator]), para o administrador não perder a própria sessão ao
 ///   cadastrar um motorista.
-class FirebaseAuthGateway implements AuthGateway {
+class FirebaseAuthGateway extends AuthGateway {
   FirebaseAuthGateway(this._auth, this._creator);
 
   final FirebaseAuth _auth;
   final FirebaseAuth _creator;
+  Future<void>? _googleInitialization;
+
+  @override
+  bool get supportsGoogleSignIn => firebaseCloud && googleSignInConfigured;
+  @override
+  bool get usesGoogleIdentity =>
+      _auth.currentUser?.providerData.any(
+        (provider) => provider.providerId == 'google.com',
+      ) ??
+      false;
+
+  Future<OAuthCredential> _googleCredential() async {
+    _googleInitialization ??= GoogleSignIn.instance.initialize(
+      serverClientId: googleServerClientId.isEmpty
+          ? null
+          : googleServerClientId,
+    );
+    await _googleInitialization;
+    final account = await GoogleSignIn.instance.authenticate();
+    return GoogleAuthProvider.credential(
+      idToken: account.authentication.idToken,
+    );
+  }
+
+  @override
+  Future<void> signInWithGoogle() async {
+    if (!supportsGoogleSignIn) return super.signInWithGoogle();
+    try {
+      if (kIsWeb) {
+        await _auth.signInWithPopup(GoogleAuthProvider());
+      } else {
+        await _auth.signInWithCredential(await _googleCredential());
+      }
+    } on FirebaseAuthException catch (error) {
+      throw _translate(error);
+    } on GoogleSignInException {
+      throw const AppException(
+        'Login Google cancelado ou indisponível. Tente novamente.',
+        code: 'auth',
+      );
+    }
+  }
+
+  @override
+  Future<void> reauthenticateGoogle() async {
+    final user = _auth.currentUser;
+    if (user == null) {
+      throw const AppException('Sessão encerrada.', code: 'unauthenticated');
+    }
+    await _guard(() async {
+      if (kIsWeb) {
+        await user.reauthenticateWithPopup(GoogleAuthProvider());
+      } else {
+        await user.reauthenticateWithCredential(await _googleCredential());
+      }
+    });
+  }
 
   @override
   bool get isLocal => false;

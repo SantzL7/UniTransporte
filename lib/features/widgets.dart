@@ -1,5 +1,7 @@
 import 'package:material_ui/material_ui.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../data/controller.dart';
 import '../data/models.dart';
 import '../data/store.dart';
 import '../core/theme.dart';
@@ -380,6 +382,7 @@ class DirectionBadge extends StatelessWidget {
 }
 
 void showErrorSnack(BuildContext context, Object error) {
+  if (!context.mounted) return;
   final message = error is AppException
       ? error.message
       : 'Não foi possível concluir a ação. Tente novamente.';
@@ -394,9 +397,211 @@ void showErrorSnack(BuildContext context, Object error) {
 }
 
 void showSuccessSnack(BuildContext context, String message) {
+  if (!context.mounted) return;
   ScaffoldMessenger.of(context)
     ..hideCurrentSnackBar()
     ..showSnackBar(SnackBar(content: Text(message)));
+}
+
+/// Mantém o salvamento visível até a confirmação do armazenamento, inclusive
+/// em diálogos. O controller também recusa mutações concorrentes.
+class PersistenceBoundary extends ConsumerWidget {
+  const PersistenceBoundary({super.key, required this.child});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final controller = ref.watch(appControllerProvider);
+    return Column(
+      children: [
+        const DataStatusBanner(),
+        Expanded(
+          child: Stack(
+            children: [
+              Positioned.fill(
+                child: ExcludeFocus(
+                  excluding: controller.pendingWrites,
+                  child: ExcludeSemantics(
+                    excluding: controller.pendingWrites,
+                    child: child,
+                  ),
+                ),
+              ),
+              if (controller.pendingWrites) ...[
+                const ModalBarrier(dismissible: false, color: Colors.black26),
+                Center(
+                  child: Semantics(
+                    liveRegion: true,
+                    excludeSemantics: true,
+                    label: 'Salvando alteração. Aguarde a confirmação.',
+                    child: const Card(
+                      child: Padding(
+                        padding: EdgeInsets.all(24),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            CircularProgressIndicator(),
+                            SizedBox(height: 16),
+                            Text('Salvando alteração…'),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+/// Uma alteração sem confirmação mantém os valores originais até a tentativa
+/// seguinte. Assim, confirmar um comando anterior não descarta novas edições.
+class PendingChangeFields extends ConsumerWidget {
+  const PendingChangeFields({
+    super.key,
+    required this.child,
+    this.operationKey,
+  });
+
+  final Widget child;
+  final Object? operationKey;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final controller = ref.watch(appControllerProvider);
+    final locked =
+        controller.hasUnconfirmedChanges ||
+        (operationKey != null &&
+            controller.hasRecoveredResultFor(operationKey!));
+    return ExcludeFocus(
+      excluding: locked,
+      child: AbsorbPointer(absorbing: locked, child: child),
+    );
+  }
+}
+
+/// Exibe os metadados reais da fonte de dados; a demonstração local não indica
+/// sincronização com o Firebase.
+class DataStatusBanner extends ConsumerWidget {
+  const DataStatusBanner({super.key});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final controller = ref.watch(appControllerProvider);
+    final scheme = Theme.of(context).colorScheme;
+    final String message;
+    final IconData icon;
+    String? actionLabel;
+    Future<void> Function()? action;
+    final retryingSave = controller.lastPersistenceError != null;
+    final failed =
+        controller.lastLoadError != null ||
+        controller.lastPersistenceError != null;
+    if (controller.isRefreshing) {
+      message = 'Atualizando dados…';
+      icon = Icons.sync;
+    } else if (controller.lastPersistenceError != null) {
+      message =
+          'Não foi possível confirmar o salvamento. '
+          'Tente salvar novamente antes de continuar a edição.';
+      icon = Icons.error_outline;
+      actionLabel = 'Tentar salvar';
+      action = controller.retryPersistence;
+    } else if (controller.lastLoadError != null) {
+      message =
+          'Não foi possível atualizar os dados. '
+          'Os dados já carregados continuam disponíveis.';
+      icon = Icons.cloud_off_outlined;
+      actionLabel = 'Atualizar';
+      action = controller.refreshData;
+    } else if (controller.hasPendingSync) {
+      message = 'Há alterações aguardando sincronização com o servidor.';
+      icon = Icons.cloud_upload_outlined;
+    } else if (controller.isFromCache) {
+      message =
+          'Exibindo dados salvos neste aparelho. '
+          'Aguardando conexão com o servidor.';
+      icon = Icons.cloud_off_outlined;
+    } else {
+      return const SizedBox.shrink();
+    }
+    return Material(
+      color: failed ? scheme.errorContainer : scheme.secondaryContainer,
+      child: SafeArea(
+        bottom: false,
+        child: Semantics(
+          liveRegion: true,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    if (controller.isRefreshing)
+                      const SizedBox.square(
+                        dimension: 24,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    else
+                      Icon(
+                        icon,
+                        color: failed
+                            ? scheme.onErrorContainer
+                            : scheme.onSecondaryContainer,
+                      ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        message,
+                        style: TextStyle(
+                          color: failed
+                              ? scheme.onErrorContainer
+                              : scheme.onSecondaryContainer,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                if (action != null)
+                  Align(
+                    alignment: AlignmentDirectional.centerEnd,
+                    child: TextButton(
+                      onPressed: controller.pendingWrites
+                          ? null
+                          : () async {
+                              try {
+                                await action!();
+                                if (retryingSave && context.mounted) {
+                                  ScaffoldMessenger.maybeOf(context)
+                                      ?.showSnackBar(
+                                        const SnackBar(
+                                          content: Text(
+                                            'Alteração salva e confirmada.',
+                                          ),
+                                        ),
+                                      );
+                                }
+                              } on Object {
+                                // O controller mantém a falha para este aviso.
+                              }
+                            },
+                      child: Text(actionLabel!),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 }
 
 Future<bool> confirmAction(
@@ -545,7 +750,7 @@ class LabeledField extends StatelessWidget {
 }
 
 /// Scaffold padrão para telas empilhadas (detalhes, formulários e chamada).
-class DetailScaffold extends StatelessWidget {
+class DetailScaffold extends ConsumerWidget {
   const DetailScaffold({
     super.key,
     required this.title,
@@ -553,6 +758,7 @@ class DetailScaffold extends StatelessWidget {
     this.actions,
     this.bottomBar,
     this.floatingActionButton,
+    this.operationKey,
   });
 
   final String title;
@@ -560,21 +766,28 @@ class DetailScaffold extends StatelessWidget {
   final List<Widget>? actions;
   final Widget? bottomBar;
   final Widget? floatingActionButton;
+  final Object? operationKey;
 
   @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(title: Text(title), actions: actions),
-      body: SafeArea(child: child),
-      floatingActionButton: floatingActionButton,
-      bottomNavigationBar: bottomBar == null
-          ? null
-          : SafeArea(
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
-                child: bottomBar,
+  Widget build(BuildContext context, WidgetRef ref) {
+    final saving = ref.watch(appControllerProvider).pendingWrites;
+    return PopScope(
+      canPop: !saving,
+      child: Scaffold(
+        appBar: AppBar(title: Text(title), actions: actions),
+        body: SafeArea(
+          child: PendingChangeFields(operationKey: operationKey, child: child),
+        ),
+        floatingActionButton: floatingActionButton,
+        bottomNavigationBar: bottomBar == null
+            ? null
+            : SafeArea(
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
+                  child: bottomBar,
+                ),
               ),
-            ),
+      ),
     );
   }
 }

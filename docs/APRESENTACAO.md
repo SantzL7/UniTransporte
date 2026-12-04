@@ -1,53 +1,48 @@
 # Roteiro de apresentação — UniTransporte
 
-Duração: 6 a 8 minutos. Use o **APK de demonstração** (`UniTransporte-demo.apk`): ele roda sozinho no celular, sem internet e sem notebook, com dados fictícios. As viagens "de hoje" são geradas pelo horário em que o app é aberto. Em outro dia, entre como administradora e use **Perfil → Restaurar dados de demonstração**.
+Sugestão de 6–8 minutos, sujeita às diretrizes do professor. Apresente o mesmo commit do APK instalado e dos diagramas. **Não use o link antigo `v1.0.0-demo` para demonstrar recursos que só existem no código posterior.** Gere/instale a nova release pelo procedimento de [RELEASE.md](RELEASE.md). Na ausência de assinatura/configuração, informe exatamente qual build está sendo demonstrado.
 
-As contas aparecem na tela de login, em "Contas de demonstração", e preenchem os campos com um toque. Para trocar de perfil: **Perfil → Sair da conta**.
+## Preparação
 
-## Antes de começar
+1. Instale e abra o APK final, confirme versão/commit e ensaie com o projetor. A mudança de assinatura em relação a APK debug pode exigir desinstalar o anterior.
+2. Na demonstração local, entre como administradora e use **Perfil → Restaurar dados de demonstração**. Isso recria as viagens no dia atual; a chamada precisa da volta de hoje.
+3. Ative "Não perturbe", aumente brilho/fonte conforme a projeção e deixe os arquivos fictícios do cadastro preparados. Nunca anexe documentos reais na apresentação.
+4. Deixe o código, o DER/arquitetura, o log Actions e o relatório de carga abertos. Tenha o APK local como contingência e o ambiente Firebase separado para demonstrar servidor/tempo real.
 
-- [ ] Instale o APK atualizado (release `v1.1.0-demo` no GitHub) e abra uma vez.
-- [ ] Entre como administradora e toque em **Restaurar dados de demonstração**, para as viagens começarem a partir de agora.
-- [ ] Deixe o brilho alto e o celular em modo "Não perturbe".
-- [ ] Plano B: o mesmo roteiro funciona no navegador (`flutter run -d chrome`).
+## Problema e proposta — 30 s
 
-## 1. O problema (30 s)
+Transporte universitário entre Ipirá e Feira de Santana: substituir listas de WhatsApp por confirmação de cada trecho e chamada verificável. Ida e volta independentes evitam supor que quem foi também volta.
 
-Hoje o transporte entre Ipirá e Feira de Santana se organiza por listas de WhatsApp. Ninguém sabe ao certo quem vai na volta, e a conferência no ônibus é feita de memória.
+## Estudante — 90 s
 
-## 2. Estudante — Maria (2 min)
+Entre como Maria. Mostre ida/volta, prazo e vagas. Cancele a ida e destaque que a volta continua confirmada. Abra rota/pontos e depois histórico. No Perfil, mostre o termo e a coleta opcional; explique que dados de demonstração ficam no próprio aparelho. Se usar exclusão como exemplo, faça no fim ou restaure a demo antes de continuar.
 
-1. Entre como **Maria**. Mostre **Viagens de hoje**: ida e volta separadas, prazo para confirmar e **vagas livres** de cada ônibus.
-2. **Cancele a ida.** A volta continua confirmada: cada trecho é independente.
-3. Abra uma viagem: rota, pontos com horários, ônibus e contato do motorista.
-4. Em **Perfil**, mostre "Meus dados": o termo de uso e privacidade (LGPD) e o botão para pedir a exclusão dos dados.
+## Motorista — 90 s
 
-## 3. Motorista — Carlos (2 min)
+Entre como Carlos, abra a volta de hoje e a chamada. Mostre bloqueio do encerramento com passageiros pendentes. Marque os presentes/faltas, inclua Pedro sem confirmação e encerre apenas após conferir todos. Volte ao histórico do estudante para ligar confirmação à presença.
 
-1. Entre como **Carlos**. Ele vê **só as viagens dele**, com a volta em destaque.
-2. Abra a **volta** e toque em **Abrir chamada**. A Maria aparece "ainda sem conferência".
-3. Marque a Maria como **Presente**.
-4. Toque em **Adicionar passageiro sem confirmação** e inclua o **Pedro**, que embarcou sem ter confirmado.
-5. **Encerre a chamada.** Ela só fecha quando todos foram conferidos.
+## Administração — 90 s
 
-## 4. Administração — Ana (2 min)
+Aprove Lucas com autor/horário, mostre gestão de duas entidades, cancelamento/desativação preservando histórico e frequência/CSV. Não tente preencher todos os formulários ao vivo: ensaie um exemplo completo e tenha os demais preparados. Mostre a auditoria sem expor dados pessoais.
 
-1. Entre como **Ana**. Mostre o **painel**: pendências, confirmados de hoje e auditoria.
-2. Em **Aprovações**, aprove o **Lucas**. A decisão fica registrada com autor e horário.
-3. Em **Gestão → Viagens**, toque em **Repetir** numa viagem: uma semana inteira de viagens criada de uma vez, sem conflito de motorista ou ônibus.
-4. Em **Gestão → Frequência por estudante**, mostre faltas e embarques sem confirmação, e o botão de **exportar em CSV**.
+## Código, servidor e evidências — 2 min
 
-## 5. Segurança e próximos passos (1 min)
+Mostre o fluxo View → controlador → domínio → adaptador e o DER de `ARQUITETURA.md`. Abra a regra de autorização/lotação e um teste permitido/negado. Explique que validar no app ajuda a UX; o servidor decide o que aceita.
 
-- O piloto real já está no **Firebase**, com o banco em **São Paulo**: login pelo Firebase Auth e dados no Firestore em tempo real.
-- **Cada perfil só lê o que pode**, e isso é conferido pelo servidor. O estudante não vê dados de outros estudantes, e o motorista vê só o nome dos passageiros. Prazo e lotação também são conferidos pelo servidor. São 25 testes automáticos das regras.
-- **LGPD:** termo com o responsável e o contato, aceite registrado, nenhum documento pessoal no piloto e exclusão dos dados a pedido.
-- **Próximos passos:** piloto com uma faculdade, regras restantes em Cloud Functions e notificações.
+Mostre uma alteração chegando ao segundo cliente no ambiente Firebase. **O APK local sozinho não comprova nuvem, controle de servidor nem sincronização entre aparelhos.** No piloto, apenas afirmar serviços/configurações que tenham sido realmente conferidos no console.
 
-## Se algo der errado
+Apresente os resultados da execução Actions do mesmo commit, cobertura medida e carga sintética: o relatório local registrou 9.000/9.000 operações com até 100 concorrentes, mas não mede saturação da nuvem, internet móvel ou estabilidade do Android. Instrumentação não equivale a dados de cinco testadores. Use [EVIDENCIAS.md](EVIDENCIAS.md) para dizer o que está comprovado e o que permanece pendente.
 
-| Situação | O que fazer |
+## Contingência
+
+| Situação | Ação ensaiada |
 | --- | --- |
-| Viagens de hoje vazias ou prazos encerrados | Administração → Perfil → **Restaurar dados de demonstração** |
-| Chamada não abre ("abre no dia da viagem") | A viagem é de outro dia; use a **volta de hoje** |
-| Login falha | Use o atalho "Contas de demonstração" na tela de login |
+| Viagens vazias/prazo encerrado na demo local | Restaurar dados pelo Perfil da administração |
+| Chamada diz que não é o dia | Selecionar a volta de hoje após restauração |
+| Login demo falha | Usar o atalho de contas fictícias; conferir o build instalado |
+| Firebase/rede indisponível | Explicar a indisponibilidade, usar a demo local para o fluxo e preservar evidência previamente gravada; não anunciar tempo real que não ocorreu |
+| Gravação pendente ou recusada | Mostrar o estado de pendência/erro; reconectar e conferir a confirmação do servidor |
+
+## Arguição
+
+Cada integrante deve conseguir explicar uma transição inválida, lotação concorrente, IDs canônicos/migração, timestamp oficial versus evento offline, descarte de listeners, consulta por perfil, consentimento, exclusão e assinatura/símbolos. A preparação deve refletir o trabalho realmente feito pela equipe e as restrições de autoria do enunciado. Não decorar uma justificativa para código que ninguém entende.

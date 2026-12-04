@@ -244,7 +244,34 @@ class ProfileView extends ConsumerWidget {
                 icon: const Icon(Icons.description_outlined, size: 18),
                 label: const Text('Ler o termo de uso e privacidade'),
               ),
-              if (user.role == UserRole.student)
+              if (controller.telemetryAvailable)
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Compartilhar dados de diagnóstico e uso'),
+                  subtitle: const Text(
+                    'Opcional. Envia eventos de uso, falhas e medições de '
+                    'desempenho para melhorar o aplicativo. Você pode '
+                    'desativar a qualquer momento.',
+                  ),
+                  value: controller.telemetryEnabled,
+                  onChanged: controller.pendingWrites
+                      ? null
+                      : (enabled) async {
+                          try {
+                            await controller.setTelemetryConsent(enabled);
+                            if (!context.mounted) return;
+                            showSuccessSnack(
+                              context,
+                              enabled
+                                  ? 'Compartilhamento autorizado.'
+                                  : 'Compartilhamento desativado.',
+                            );
+                          } on Object catch (error) {
+                            if (context.mounted) showErrorSnack(context, error);
+                          }
+                        },
+                ),
+              if (controller.canDeleteOwnAccount)
                 TextButton.icon(
                   onPressed: () => showDialog<void>(
                     context: context,
@@ -280,15 +307,16 @@ class ProfileView extends ConsumerWidget {
                           );
                           if (!confirmed || !context.mounted) return;
                           try {
-                            ref
+                            await ref
                                 .read(appControllerProvider.notifier)
                                 .requestDataDeletion();
+                            if (!context.mounted) return;
                             showSuccessSnack(
                               context,
                               'Pedido de exclusão enviado à administração.',
                             );
                           } on Object catch (error) {
-                            showErrorSnack(context, error);
+                            if (context.mounted) showErrorSnack(context, error);
                           }
                         },
                         icon: const Icon(
@@ -308,19 +336,27 @@ class ProfileView extends ConsumerWidget {
                           'na interface.',
               ),
               const SizedBox(height: 12),
-              OutlinedButton.icon(
-                onPressed: () async {
-                  final changed = await showDialog<bool>(
-                    context: context,
-                    builder: (_) => const PasswordDialog(),
-                  );
-                  if (changed == true && context.mounted) {
-                    showSuccessSnack(context, 'Senha alterada.');
-                  }
-                },
-                icon: const Icon(Icons.password),
-                label: const Text('Alterar senha'),
-              ),
+              if (controller.usesGoogleIdentity)
+                const InfoLine(
+                  icon: Icons.account_circle_outlined,
+                  label: 'Acesso com Google',
+                  value:
+                      'Gerencie sua senha nas configurações da conta Google.',
+                )
+              else
+                OutlinedButton.icon(
+                  onPressed: () async {
+                    final changed = await showDialog<bool>(
+                      context: context,
+                      builder: (_) => const PasswordDialog(),
+                    );
+                    if (changed == true && context.mounted) {
+                      showSuccessSnack(context, 'Senha alterada.');
+                    }
+                  },
+                  icon: const Icon(Icons.password),
+                  label: const Text('Alterar senha'),
+                ),
               const SizedBox(height: 8),
               OutlinedButton.icon(
                 onPressed: () async {
@@ -331,8 +367,11 @@ class ProfileView extends ConsumerWidget {
                     confirmLabel: 'Sair',
                     destructive: true,
                   );
-                  if (confirmed) {
+                  if (!confirmed || !context.mounted) return;
+                  try {
                     await ref.read(appControllerProvider.notifier).signOut();
+                  } on Object catch (error) {
+                    if (context.mounted) showErrorSnack(context, error);
                   }
                 },
                 icon: const Icon(Icons.logout),
@@ -485,20 +524,23 @@ class _ContactDialogState extends ConsumerState<_ContactDialog> {
     super.dispose();
   }
 
-  void _save() {
+  Future<void> _save() async {
+    if (ref.read(appControllerProvider).pendingWrites) return;
     if (!_formKey.currentState!.validate()) return;
     final controller = ref.read(appControllerProvider.notifier);
     try {
-      controller.mutate(
+      await controller.mutateAndPersist(
         () => controller.backend.updateContact(
           userId: widget.user.id,
           name: _name.text,
           phone: _phone.text,
         ),
+        operationKey: this,
       );
+      if (!mounted) return;
       Navigator.pop(context, true);
     } on Object catch (error) {
-      showErrorSnack(context, error);
+      if (mounted) showErrorSnack(context, error);
     }
   }
 
@@ -506,30 +548,35 @@ class _ContactDialogState extends ConsumerState<_ContactDialog> {
   Widget build(BuildContext context) {
     return AlertDialog(
       title: const Text('Editar contato'),
-      content: Form(
-        key: _formKey,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            TextFormField(
-              controller: _name,
-              textCapitalization: TextCapitalization.words,
-              decoration: const InputDecoration(labelText: 'Nome completo'),
-              validator: (value) => (value?.trim().length ?? 0) < 3
-                  ? 'Informe o nome completo.'
-                  : null,
-            ),
-            const SizedBox(height: 12),
-            TextFormField(
-              controller: _phone,
-              keyboardType: TextInputType.phone,
-              decoration: const InputDecoration(labelText: 'Telefone com DDD'),
-              validator: (value) =>
-                  (value ?? '').replaceAll(RegExp(r'\D'), '').length < 10
-                  ? 'Informe um telefone com DDD.'
-                  : null,
-            ),
-          ],
+      content: PendingChangeFields(
+        operationKey: this,
+        child: Form(
+          key: _formKey,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextFormField(
+                controller: _name,
+                textCapitalization: TextCapitalization.words,
+                decoration: const InputDecoration(labelText: 'Nome completo'),
+                validator: (value) => (value?.trim().length ?? 0) < 3
+                    ? 'Informe o nome completo.'
+                    : null,
+              ),
+              const SizedBox(height: 12),
+              TextFormField(
+                controller: _phone,
+                keyboardType: TextInputType.phone,
+                decoration: const InputDecoration(
+                  labelText: 'Telefone com DDD',
+                ),
+                validator: (value) =>
+                    (value ?? '').replaceAll(RegExp(r'\D'), '').length < 10
+                    ? 'Informe um telefone com DDD.'
+                    : null,
+              ),
+            ],
+          ),
         ),
       ),
       actions: [
@@ -537,7 +584,12 @@ class _ContactDialogState extends ConsumerState<_ContactDialog> {
           onPressed: () => Navigator.pop(context, false),
           child: const Text('Cancelar'),
         ),
-        FilledButton(onPressed: _save, child: const Text('Salvar')),
+        FilledButton(
+          onPressed: ref.watch(appControllerProvider).pendingWrites
+              ? null
+              : _save,
+          child: const Text('Salvar'),
+        ),
       ],
     );
   }
@@ -619,8 +671,15 @@ class FirstAccessPasswordScreen extends ConsumerWidget {
                     ),
                     const SizedBox(height: 8),
                     TextButton(
-                      onPressed: () =>
-                          ref.read(appControllerProvider.notifier).signOut(),
+                      onPressed: () async {
+                        try {
+                          await ref
+                              .read(appControllerProvider.notifier)
+                              .signOut();
+                        } on Object catch (error) {
+                          if (context.mounted) showErrorSnack(context, error);
+                        }
+                      },
                       child: const Text('Sair'),
                     ),
                   ],
@@ -650,6 +709,7 @@ class _PasswordDialogState extends ConsumerState<PasswordDialog> {
   }
 
   Future<void> _save() async {
+    if (ref.read(appControllerProvider).pendingWrites) return;
     if (!_formKey.currentState!.validate()) return;
     setState(() => _saving = true);
     try {
@@ -658,6 +718,7 @@ class _PasswordDialogState extends ConsumerState<PasswordDialog> {
           .changePassword(
             currentPassword: _current.text,
             newPassword: _next.text,
+            operationKey: this,
           );
       if (mounted) Navigator.pop(context, true);
     } on Object catch (error) {
@@ -671,42 +732,46 @@ class _PasswordDialogState extends ConsumerState<PasswordDialog> {
   Widget build(BuildContext context) {
     return AlertDialog(
       title: const Text('Alterar senha'),
-      content: Form(
-        key: _formKey,
-        child: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              TextFormField(
-                controller: _current,
-                obscureText: true,
-                decoration: InputDecoration(
-                  labelText: widget.firstAccess
-                      ? 'Senha recebida da administração'
-                      : 'Senha atual',
+      content: PendingChangeFields(
+        operationKey: this,
+        child: Form(
+          key: _formKey,
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TextFormField(
+                  controller: _current,
+                  obscureText: true,
+                  decoration: InputDecoration(
+                    labelText: widget.firstAccess
+                        ? 'Senha recebida da administração'
+                        : 'Senha atual',
+                  ),
+                  validator: (value) =>
+                      (value ?? '').isEmpty ? 'Informe a senha atual.' : null,
                 ),
-                validator: (value) =>
-                    (value ?? '').isEmpty ? 'Informe a senha atual.' : null,
-              ),
-              const SizedBox(height: 12),
-              TextFormField(
-                controller: _next,
-                obscureText: true,
-                decoration: const InputDecoration(labelText: 'Nova senha'),
-                validator: (value) =>
-                    (value ?? '').length < 6 ? 'Mínimo de 6 caracteres.' : null,
-              ),
-              const SizedBox(height: 12),
-              TextFormField(
-                controller: _repeat,
-                obscureText: true,
-                decoration: const InputDecoration(
-                  labelText: 'Repita a nova senha',
+                const SizedBox(height: 12),
+                TextFormField(
+                  controller: _next,
+                  obscureText: true,
+                  decoration: const InputDecoration(labelText: 'Nova senha'),
+                  validator: (value) => (value ?? '').length < 6
+                      ? 'Mínimo de 6 caracteres.'
+                      : null,
                 ),
-                validator: (value) =>
-                    value != _next.text ? 'As senhas não conferem.' : null,
-              ),
-            ],
+                const SizedBox(height: 12),
+                TextFormField(
+                  controller: _repeat,
+                  obscureText: true,
+                  decoration: const InputDecoration(
+                    labelText: 'Repita a nova senha',
+                  ),
+                  validator: (value) =>
+                      value != _next.text ? 'As senhas não conferem.' : null,
+                ),
+              ],
+            ),
           ),
         ),
       ),
@@ -745,16 +810,18 @@ class _DeleteAccountDialogState extends ConsumerState<_DeleteAccountDialog> {
   }
 
   Future<void> _delete() async {
-    if (_password.text.isEmpty) {
+    if (_deleting) return;
+    final controller = ref.read(appControllerProvider);
+    if (!controller.usesGoogleIdentity && _password.text.isEmpty) {
       showErrorSnack(context, const AppException('Digite sua senha.'));
       return;
     }
     setState(() => _deleting = true);
     final messenger = ScaffoldMessenger.of(context);
     try {
-      await ref
-          .read(appControllerProvider.notifier)
-          .deleteOwnAccount(_password.text);
+      await controller.deleteOwnAccount(
+        controller.usesGoogleIdentity ? '' : _password.text,
+      );
       if (mounted) Navigator.pop(context);
       messenger.showSnackBar(
         const SnackBar(
@@ -774,6 +841,7 @@ class _DeleteAccountDialogState extends ConsumerState<_DeleteAccountDialog> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final googleIdentity = ref.watch(appControllerProvider).usesGoogleIdentity;
     return AlertDialog(
       title: const Text('Excluir minha conta'),
       content: SingleChildScrollView(
@@ -788,13 +856,18 @@ class _DeleteAccountDialogState extends ConsumerState<_DeleteAccountDialog> {
               'desfazer.',
             ),
             const SizedBox(height: 12),
-            TextField(
-              controller: _password,
-              obscureText: true,
-              decoration: const InputDecoration(
-                labelText: 'Sua senha, para confirmar',
+            if (googleIdentity)
+              const Text(
+                'Confirme sua identidade na conta Google para continuar.',
+              )
+            else
+              TextField(
+                controller: _password,
+                obscureText: true,
+                decoration: const InputDecoration(
+                  labelText: 'Sua senha, para confirmar',
+                ),
               ),
-            ),
           ],
         ),
       ),

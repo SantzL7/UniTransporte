@@ -234,11 +234,12 @@ class _CollegeFormScreenState extends ConsumerState<_CollegeFormScreen> {
     super.dispose();
   }
 
-  void _save() {
+  Future<void> _save() async {
+    if (ref.read(appControllerProvider).pendingWrites) return;
     if (!_formKey.currentState!.validate()) return;
     final controller = ref.read(appControllerProvider.notifier);
     try {
-      controller.mutate(
+      await controller.mutateAndPersist(
         () => controller.backend.saveCollege(
           adminId: controller.currentUser!.id,
           id: widget.college?.id,
@@ -246,11 +247,13 @@ class _CollegeFormScreenState extends ConsumerState<_CollegeFormScreen> {
           city: _city.text,
           active: _active,
         ),
+        operationKey: this,
       );
+      if (!mounted) return;
       showSuccessSnack(context, 'Faculdade salva.');
       Navigator.pop(context);
     } on Object catch (error) {
-      showErrorSnack(context, error);
+      if (mounted) showErrorSnack(context, error);
     }
   }
 
@@ -258,8 +261,11 @@ class _CollegeFormScreenState extends ConsumerState<_CollegeFormScreen> {
   Widget build(BuildContext context) {
     return DetailScaffold(
       title: widget.college == null ? 'Nova faculdade' : 'Editar faculdade',
+      operationKey: this,
       bottomBar: FilledButton.icon(
-        onPressed: _save,
+        onPressed: ref.watch(appControllerProvider).pendingWrites
+            ? null
+            : _save,
         icon: const Icon(Icons.save_outlined),
         label: const Text('Salvar'),
       ),
@@ -401,11 +407,12 @@ class _BusFormScreenState extends ConsumerState<_BusFormScreen> {
     super.dispose();
   }
 
-  void _save() {
+  Future<void> _save() async {
+    if (ref.read(appControllerProvider).pendingWrites) return;
     if (!_formKey.currentState!.validate()) return;
     final controller = ref.read(appControllerProvider.notifier);
     try {
-      controller.mutate(
+      await controller.mutateAndPersist(
         () => controller.backend.saveBus(
           adminId: controller.currentUser!.id,
           id: widget.bus?.id,
@@ -414,11 +421,13 @@ class _BusFormScreenState extends ConsumerState<_BusFormScreen> {
           capacity: int.parse(_capacity.text.trim()),
           active: _active,
         ),
+        operationKey: this,
       );
+      if (!mounted) return;
       showSuccessSnack(context, 'Ônibus salvo.');
       Navigator.pop(context);
     } on Object catch (error) {
-      showErrorSnack(context, error);
+      if (mounted) showErrorSnack(context, error);
     }
   }
 
@@ -426,8 +435,11 @@ class _BusFormScreenState extends ConsumerState<_BusFormScreen> {
   Widget build(BuildContext context) {
     return DetailScaffold(
       title: widget.bus == null ? 'Novo ônibus' : 'Editar ônibus',
+      operationKey: this,
       bottomBar: FilledButton.icon(
-        onPressed: _save,
+        onPressed: ref.watch(appControllerProvider).pendingWrites
+            ? null
+            : _save,
         icon: const Icon(Icons.save_outlined),
         label: const Text('Salvar'),
       ),
@@ -606,6 +618,7 @@ class _DriverFormScreenState extends ConsumerState<_DriverFormScreen> {
   }
 
   Future<void> _save() async {
+    if (ref.read(appControllerProvider).pendingWrites) return;
     if (!_formKey.currentState!.validate()) return;
     final controller = ref.read(appControllerProvider.notifier);
     final backend = controller.backend;
@@ -619,9 +632,10 @@ class _DriverFormScreenState extends ConsumerState<_DriverFormScreen> {
           email: _email.text,
           password: _password.text,
           active: _active,
+          operationKey: this,
         );
       } else {
-        controller.mutate(
+        await controller.mutateAndPersist(
           () => backend.saveDriver(
             adminId: adminId,
             driverId: widget.driver!.id,
@@ -630,7 +644,9 @@ class _DriverFormScreenState extends ConsumerState<_DriverFormScreen> {
             license: _license.text,
             active: _active,
           ),
+          operationKey: this,
         );
+        if (!mounted) return;
       }
       if (!mounted) return;
       showSuccessSnack(context, 'Motorista salvo.');
@@ -645,8 +661,11 @@ class _DriverFormScreenState extends ConsumerState<_DriverFormScreen> {
     final creating = widget.driver == null;
     return DetailScaffold(
       title: creating ? 'Novo motorista' : 'Editar motorista',
+      operationKey: this,
       bottomBar: FilledButton.icon(
-        onPressed: _save,
+        onPressed: ref.watch(appControllerProvider).pendingWrites
+            ? null
+            : _save,
         icon: const Icon(Icons.save_outlined),
         label: const Text('Salvar'),
       ),
@@ -881,7 +900,8 @@ class _RouteFormScreenState extends ConsumerState<_RouteFormScreen> {
     });
   }
 
-  void _save() {
+  Future<void> _save() async {
+    if (ref.read(appControllerProvider).pendingWrites) return;
     if (!_formKey.currentState!.validate()) return;
     if (_collegeId == null) {
       showErrorSnack(context, const AppException('Selecione a faculdade.'));
@@ -890,7 +910,7 @@ class _RouteFormScreenState extends ConsumerState<_RouteFormScreen> {
     final controller = ref.read(appControllerProvider.notifier);
     final backend = controller.backend;
     try {
-      controller.mutate(
+      await controller.mutateAndPersist(
         () => backend.saveRoute(
           adminId: controller.currentUser!.id,
           id: widget.route?.id,
@@ -911,11 +931,13 @@ class _RouteFormScreenState extends ConsumerState<_RouteFormScreen> {
           ],
           active: _active,
         ),
+        operationKey: this,
       );
+      if (!mounted) return;
       showSuccessSnack(context, 'Rota salva.');
       Navigator.pop(context);
     } on Object catch (error) {
-      showErrorSnack(context, error);
+      if (mounted) showErrorSnack(context, error);
     }
   }
 
@@ -924,8 +946,11 @@ class _RouteFormScreenState extends ConsumerState<_RouteFormScreen> {
     final colleges = adminCatalogOf(ref).colleges;
     return DetailScaffold(
       title: widget.route == null ? 'Nova rota' : 'Editar rota',
+      operationKey: this,
       bottomBar: FilledButton.icon(
-        onPressed: _save,
+        onPressed: ref.watch(appControllerProvider).pendingWrites
+            ? null
+            : _save,
         icon: const Icon(Icons.save_outlined),
         label: const Text('Salvar'),
       ),
@@ -1163,13 +1188,15 @@ class _AdminTripCard extends ConsumerWidget {
       );
       if (reason == null || !context.mounted) return;
       try {
-        controller.mutate(
+        await controller.mutateAndPersist(
           () => backend.cancelTrip(
             adminId: controller.currentUser!.id,
             tripId: trip.id,
             reason: reason,
           ),
+          operationKey: 'cancel-trip:${trip.id}',
         );
+        if (!context.mounted) return;
         if (context.mounted) showSuccessSnack(context, 'Viagem cancelada.');
       } on Object catch (error) {
         if (context.mounted) showErrorSnack(context, error);
@@ -1248,7 +1275,7 @@ class _AdminTripCard extends ConsumerWidget {
                 ),
                 if (trip.status == TripStatus.scheduled)
                   TextButton.icon(
-                    onPressed: cancel,
+                    onPressed: controller.pendingWrites ? null : cancel,
                     style: TextButton.styleFrom(
                       foregroundColor: theme.colorScheme.error,
                     ),
@@ -1394,7 +1421,8 @@ class _TripFormScreenState extends ConsumerState<_TripFormScreen> {
     }
   }
 
-  void _save() {
+  Future<void> _save() async {
+    if (ref.read(appControllerProvider).pendingWrites) return;
     if (!_formKey.currentState!.validate()) return;
     if (_routeId == null || _busId == null || _driverId == null) {
       showErrorSnack(
@@ -1406,7 +1434,7 @@ class _TripFormScreenState extends ConsumerState<_TripFormScreen> {
     final controller = ref.read(appControllerProvider.notifier);
     final backend = controller.backend;
     try {
-      controller.mutate(
+      await controller.mutateAndPersist(
         () => backend.saveTrip(
           adminId: controller.currentUser!.id,
           id: widget.trip?.id,
@@ -1420,11 +1448,13 @@ class _TripFormScreenState extends ConsumerState<_TripFormScreen> {
           seatLimit: int.parse(_seatLimit.text.trim()),
           notes: _notes.text,
         ),
+        operationKey: this,
       );
+      if (!mounted) return;
       showSuccessSnack(context, 'Viagem salva.');
       Navigator.pop(context);
     } on Object catch (error) {
-      showErrorSnack(context, error);
+      if (mounted) showErrorSnack(context, error);
     }
   }
 
@@ -1444,8 +1474,11 @@ class _TripFormScreenState extends ConsumerState<_TripFormScreen> {
 
     return DetailScaffold(
       title: widget.trip == null ? 'Nova viagem' : 'Editar viagem',
+      operationKey: this,
       bottomBar: FilledButton.icon(
-        onPressed: _save,
+        onPressed: ref.watch(appControllerProvider).pendingWrites
+            ? null
+            : _save,
         icon: const Icon(Icons.save_outlined),
         label: const Text('Salvar'),
       ),
@@ -1722,13 +1755,14 @@ class _NoticeFormScreenState extends ConsumerState<_NoticeFormScreen> {
     super.dispose();
   }
 
-  void _save() {
+  Future<void> _save() async {
+    if (ref.read(appControllerProvider).pendingWrites) return;
     if (!_formKey.currentState!.validate()) return;
     final controller = ref.read(appControllerProvider.notifier);
     final backend = controller.backend;
     try {
       if (widget.notice == null) {
-        controller.mutate(
+        await controller.mutateAndPersist(
           () => backend.publishNotice(
             adminId: controller.currentUser!.id,
             title: _title.text,
@@ -1736,9 +1770,11 @@ class _NoticeFormScreenState extends ConsumerState<_NoticeFormScreen> {
             audience: _audience,
             collegeId: _collegeId,
           ),
+          operationKey: this,
         );
+        if (!mounted) return;
       } else {
-        controller.mutate(
+        await controller.mutateAndPersist(
           () => backend.updateNotice(
             adminId: controller.currentUser!.id,
             noticeId: widget.notice!.id,
@@ -1748,12 +1784,14 @@ class _NoticeFormScreenState extends ConsumerState<_NoticeFormScreen> {
             collegeId: _collegeId,
             active: _active,
           ),
+          operationKey: this,
         );
+        if (!mounted) return;
       }
       showSuccessSnack(context, 'Aviso salvo.');
       Navigator.pop(context);
     } on Object catch (error) {
-      showErrorSnack(context, error);
+      if (mounted) showErrorSnack(context, error);
     }
   }
 
@@ -1762,8 +1800,11 @@ class _NoticeFormScreenState extends ConsumerState<_NoticeFormScreen> {
     final colleges = adminCatalogOf(ref).colleges;
     return DetailScaffold(
       title: widget.notice == null ? 'Publicar aviso' : 'Editar aviso',
+      operationKey: this,
       bottomBar: FilledButton.icon(
-        onPressed: _save,
+        onPressed: ref.watch(appControllerProvider).pendingWrites
+            ? null
+            : _save,
         icon: const Icon(Icons.save_outlined),
         label: const Text('Salvar'),
       ),
@@ -2114,7 +2155,7 @@ class _ReportEntryRow extends ConsumerWidget {
       );
       if (result == null || !context.mounted) return;
       try {
-        controller.mutate(
+        await controller.mutateAndPersist(
           () => backend.adminCorrectAttendance(
             adminId: admin.id,
             tripId: trip.id,
@@ -2122,7 +2163,10 @@ class _ReportEntryRow extends ConsumerWidget {
             status: result.status,
             reason: result.reason,
           ),
+          operationKey:
+              'correct-attendance:${trip.id}:${student.id}:${result.status.name}:${result.reason}',
         );
+        if (!context.mounted) return;
         if (context.mounted) {
           showSuccessSnack(context, 'Presença corrigida e auditada.');
         }
@@ -2190,7 +2234,7 @@ class _ReportEntryRow extends ConsumerWidget {
             Align(
               alignment: Alignment.centerRight,
               child: TextButton.icon(
-                onPressed: correct,
+                onPressed: controller.pendingWrites ? null : correct,
                 icon: const Icon(Icons.edit_note, size: 18),
                 label: const Text('Corrigir presença'),
               ),
@@ -2459,7 +2503,7 @@ Future<void> _repeatTrip(BuildContext context, WidgetRef ref, Trip trip) async {
   if (request == null || !context.mounted) return;
   final controller = ref.read(appControllerProvider.notifier);
   try {
-    final result = controller.mutate(
+    final result = await controller.mutateAndPersist(
       () => controller.backend.repeatTrip(
         adminId: adminIdOf(ref),
         tripId: trip.id,
@@ -2467,6 +2511,8 @@ Future<void> _repeatTrip(BuildContext context, WidgetRef ref, Trip trip) async {
         toDate: request.to,
         weekdays: request.weekdays,
       ),
+      operationKey:
+          'repeat:${trip.id}:${request.from}:${request.to}:${(request.weekdays.toList()..sort()).join(',')}',
     );
     if (!context.mounted) return;
     await showDialog<void>(

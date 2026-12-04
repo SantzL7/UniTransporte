@@ -68,12 +68,13 @@ FirebaseOptions get _cloudOptions {
 Future<FirebaseServices> initFirebase() async {
   final cloud = firebaseCloud;
   final options = cloud ? _cloudOptions : _demoOptions;
-  final app = await Firebase.initializeApp(options: options);
+  final app = Firebase.apps.any((app) => app.name == '[DEFAULT]')
+      ? Firebase.app()
+      : await Firebase.initializeApp(options: options);
   // Segunda instância só para criar contas sem trocar a sessão atual.
-  final creatorApp = await Firebase.initializeApp(
-    name: 'cadastro',
-    options: options,
-  );
+  final creatorApp = Firebase.apps.any((app) => app.name == 'cadastro')
+      ? Firebase.app('cadastro')
+      : await Firebase.initializeApp(name: 'cadastro', options: options);
 
   final auth = FirebaseAuth.instanceFor(app: app);
   final creatorAuth = FirebaseAuth.instanceFor(app: creatorApp);
@@ -110,8 +111,15 @@ Future<FirebaseServices> initFirebase() async {
     try {
       if (restored.isAnonymous) throw StateError('sessão anônima');
       await restored.reload().timeout(const Duration(seconds: 8));
+    } on FirebaseAuthException catch (error) {
+      if (error.code == 'user-not-found' ||
+          error.code == 'user-disabled' ||
+          error.code == 'invalid-user-token' ||
+          error.code == 'user-token-expired') {
+        await auth.signOut();
+      }
     } on Object {
-      await auth.signOut();
+      // Sem rede, mantém a sessão e os dados sincronizados no cache.
     }
   }
 

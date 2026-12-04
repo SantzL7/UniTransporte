@@ -2,6 +2,14 @@ import 'dart:async';
 
 import 'package:shared_preferences/shared_preferences.dart';
 
+/// Metadados reais da persistência; o armazenamento local não tem fila remota.
+class SyncState {
+  const SyncState({this.isFromCache = false, this.hasPendingWrites = false});
+
+  final bool isFromCache;
+  final bool hasPendingWrites;
+}
+
 /// Abstração de persistência local. O app usa SharedPreferences; os testes
 /// usam [MemoryStore] para rodar sem plugins de plataforma.
 abstract class LocalStore {
@@ -13,9 +21,14 @@ abstract class LocalStore {
   /// não têm outra fonte de escrita e nunca emitem.
   Stream<String> get remoteChanges => const Stream.empty();
 
+  SyncState get syncState => const SyncState();
+  Stream<SyncState> get syncChanges => const Stream.empty();
+
   /// Próximas gravações são do primeiro administrador num banco vazio. Só o
   /// Firestore precisa disso; os stores locais ignoram.
   void assumeAdministrator() {}
+  void markDemoFilesPending() {}
+  Future<void> completeDemoFiles() async {}
 }
 
 class MemoryStore extends LocalStore {

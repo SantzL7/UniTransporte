@@ -14,6 +14,7 @@ Há três perfis, cada um com sua navegação:
 | --- | --- |
 | Telas por perfil | `lib/features/` (`auth`, `student`, `driver`, `admin`, `admin_management`, `common`, `widgets`, `help`) |
 | Estado e sessão | `lib/data/controller.dart` (Riverpod `AppController`) |
+| Contrato do domínio e DTOs | `lib/data/transport_repository.dart`, `lib/data/domain_models.dart` |
 | Regras de negócio e permissões | `lib/data/backend.dart` (`LocalBackend`) |
 | Firebase (Auth, Firestore em tempo real, Storage) | `lib/data/firebase/`, `firebase.json`, `firestore.rules`, `storage.rules` |
 | Configuração de execução (`--dart-define`) | `lib/core/config.dart` |
@@ -24,6 +25,10 @@ Há três perfis, cada um com sua navegação:
 | Arquitetura (camadas, classes, estados e modelo de dados) | [`docs/ARQUITETURA.md`](docs/ARQUITETURA.md) |
 | Checklist de segurança com evidências | [`docs/SEGURANCA.md`](docs/SEGURANCA.md) |
 | Checklist de requisitos e pendências | [`docs/CHECKLIST.md`](docs/CHECKLIST.md) |
+| Capacidade e carga reproduzível | [`docs/CAPACIDADE.md`](docs/CAPACIDADE.md) |
+| Assinatura, ofuscação e publicação | [`docs/RELEASE.md`](docs/RELEASE.md) |
+| Evidências da Parte II e o que falta coletar | [`docs/EVIDENCIAS.md`](docs/EVIDENCIAS.md) |
+| Contribuições e registro do apoio nesta revisão | [`docs/CONTRIBUICOES.md`](docs/CONTRIBUICOES.md) |
 
 O app roda de dois jeitos, escolhidos na compilação:
 
@@ -164,7 +169,7 @@ Com o Firebase Emulator Suite ligado:
 cd test/firestore_rules; npm install; npm test
 ```
 
-São **31 testes de regras**: o que cada perfil lê e grava, prazo, lotação, cadastro só como pendente, primeiro administrador, registro de atividades imutável e exclusão da própria conta.
+São **52 testes de regras** (42 Firestore e 10 Storage): o que cada perfil lê e grava, prazo, lotação, cadastro só como pendente, primeiro administrador, registro de atividades imutável, exclusão da própria conta e comprovantes privados.
 
 ## Executar no modo local
 
@@ -264,7 +269,7 @@ flutter analyze
 ```
 
 ```powershell
-flutter test
+flutter test --coverage
 ```
 
 - `test/backend_test.dart` cobre os critérios de aceite no backend: cadastro pendente, permissões de aprovação e de documentos, auditoria, motivo de rejeição, separação por faculdade, independência entre ida e volta, idempotência e concorrência, limite exato, escopo do motorista, chamada da volta até o histórico, falta na ida, correção pelo admin, viagem cancelada, contato do motorista e persistência.
@@ -273,16 +278,19 @@ flutter test
 - O grupo "Sincronização e demonstração" cobre a alteração vinda de outro aparelho (tempo real), o aviso de falha ao gravar, a validação antes de criar a conta no Firebase Auth, o perfil localizado pelo e-mail autenticado, a restauração da demonstração e os horários dos pontos.
 - `test/widget_test.dart` testa o login e a navegação de cada perfil e os fluxos de tela: cancelar e reconfirmar a ida mantendo a volta, bloqueio depois do prazo, chamada da volta (presença, encerramento e bloqueio com pendentes), aprovação com auditoria, rejeição com motivo, exclusão da própria conta e as diretrizes de acessibilidade (contraste, área de toque e rótulos) nas telas principais, além de texto ampliado a 200%.
 
-Última execução (03/12/2026): `flutter analyze` sem problemas, `dart format` sem alterações, `flutter test` com 87 testes aprovados e `npm test` (regras do Firestore) com 31 testes aprovados. No emulador Android (API 35, Google APIs), o APK de debug com `BACKEND=firebase` foi instalado e testado contra o Emulator Suite pelo endereço `10.0.2.2`: catálogo público no login, login da Maria pelo Firebase Auth, viagens com as vagas livres e o cancelamento da ida no Android chegando em tempo real ao painel da admin no navegador (confirmados na ida de 2 para 1). Os grupos "Operação: agenda de viagens" e "Operação: chamada" cobrem conflitos de motorista e de ônibus, data e prazo passados, limite abaixo dos confirmados, avisos automáticos, repetição de viagens, a janela da chamada, o bloqueio do estudante com a chamada aberta e o embarque sem confirmação. No Emulator Suite também foram verificados: catálogo público legível e dados privados negados sem login; chamada aberta pelo motorista com inclusão do Pedro, gravada no Firestore com `walkIn`; e 20 viagens criadas pelo "Repetir". No modo Firebase, com o Emulator Suite e o build web, foram verificados: seed gravado no Firestore (coleções por entidade, sem senhas) com as contas criadas no Auth; login pelo Firebase Auth; cancelamento da ida pela estudante aparecendo no painel do admin, em outra sessão, sem recarregar; comprovante lido do Storage; aprovação gravada com autor e auditoria; restauração da demonstração propagada para a outra sessão; e leitura e escrita sem login negadas pelas regras. O roteiro de demonstração foi percorrido no navegador (`flutter run -d web-server`) e no emulador Android API 35 (imagem ATD) com o APK de debug: login, cancelamento e reconfirmação da ida com a volta mantida, chamada da volta (bloqueio com pendente e encerramento), histórico do estudante e persistência após reiniciar o app. Num emulador API 35 com imagem Google APIs, o cadastro novo foi concluído pelo seletor de arquivos do sistema: anexo dos três comprovantes, visualização do documento pelo admin, aprovação registrada na auditoria e acesso só às viagens da faculdade escolhida.
+Registro histórico declarado antes desta revisão (base 795cfde): `flutter analyze` sem problemas, `dart format` sem alterações, `flutter test` com 87 testes aprovados e `npm test` (regras do Firestore) com 31 testes aprovados. No emulador Android (API 35, Google APIs), o APK de debug com `BACKEND=firebase` foi instalado e testado contra o Emulator Suite pelo endereço `10.0.2.2`: catálogo público no login, login da Maria pelo Firebase Auth, viagens com as vagas livres e o cancelamento da ida no Android chegando em tempo real ao painel da admin no navegador (confirmados na ida de 2 para 1). Os grupos "Operação: agenda de viagens" e "Operação: chamada" cobrem conflitos de motorista e de ônibus, data e prazo passados, limite abaixo dos confirmados, avisos automáticos, repetição de viagens, a janela da chamada, o bloqueio do estudante com a chamada aberta e o embarque sem confirmação. No Emulator Suite também foram verificados: catálogo público legível e dados privados negados sem login; chamada aberta pelo motorista com inclusão do Pedro, gravada no Firestore com `walkIn`; e 20 viagens criadas pelo "Repetir". No modo Firebase, com o Emulator Suite e o build web, foram verificados: seed gravado no Firestore (coleções por entidade, sem senhas) com as contas criadas no Auth; login pelo Firebase Auth; cancelamento da ida pela estudante aparecendo no painel do admin, em outra sessão, sem recarregar; comprovante lido do Storage; aprovação gravada com autor e auditoria; restauração da demonstração propagada para a outra sessão; e leitura e escrita sem login negadas pelas regras. O roteiro de demonstração foi percorrido no navegador (`flutter run -d web-server`) e no emulador Android API 35 (imagem ATD) com o APK de debug: login, cancelamento e reconfirmação da ida com a volta mantida, chamada da volta (bloqueio com pendente e encerramento), histórico do estudante e persistência após reiniciar o app. Num emulador API 35 com imagem Google APIs, o cadastro novo foi concluído pelo seletor de arquivos do sistema: anexo dos três comprovantes, visualização do documento pelo admin, aprovação registrada na auditoria e acesso só às viagens da faculdade escolhida.
+
+Nesta revisão, foram executados localmente **114 testes Flutter** (um teste de integração opt-in ignorado), análise estática sem problemas e cobertura de **59,44%**; **52 testes de regras Firestore/Storage**, todos aprovados; e uma carga sintética de **9.000 operações**, sem falhas, com até 100 concorrentes. O build web release também foi concluído. Os relatórios e seus limites estão em [docs/evidencias](docs/evidencias/README.md). A assinatura e a execução do APK final ainda precisam de comprovação.
 
 ## Integração contínua
 
-O workflow [`.github/workflows/ci.yml`](.github/workflows/ci.yml) roda no GitHub Actions a cada push em `main` e a cada pull request. Ele usa o Flutter 3.50.0 estável e tem dois jobs:
+O workflow [`.github/workflows/ci.yml`](.github/workflows/ci.yml) roda a cada push em `main`, pull request ou execução manual, com Flutter 3.50.0:
 
-1. **Formatação, análise e testes:** `dart format --set-exit-if-changed`, `flutter analyze` e `flutter test`. Qualquer falha bloqueia o PR.
-2. **Build Android (debug):** roda só se o primeiro passar e publica o APK de debug como artefato por 7 dias.
+1. **Formatação, análise e testes:** `dart format --set-exit-if-changed`, `flutter analyze` e `flutter test --coverage`. O resumo LCOV apresenta o percentual medido, sem inventar uma meta de cobertura.
+2. **Regras e carga:** executa os casos permitidos/negados Firestore e Storage no Emulator Suite e uma carga sintética local com percentis, taxa de erro e conferência de integridade. Logs e relatórios ficam como artefatos.
+3. **Build Android (debug):** depende dos dois anteriores e publica APK debug por 7 dias. Isso comprova build de desenvolvimento, não assinatura de distribuição.
 
-O workflow não usa segredos. Quando o build de release precisar de assinatura, a keystore deve entrar como segredo do repositório, nunca como arquivo versionado.
+O CI não usa segredos. A release tem um [workflow manual separado](.github/workflows/release-android.yml), com assinatura própria, ofuscação e símbolos. Ele exige secrets e pode publicar uma nova GitHub Release depois de verificar a assinatura; veja [RELEASE.md](docs/RELEASE.md). Sem keystore própria o Gradle recusa release. Não há fallback para a chave debug.
 
 ## Git e convenção de commits
 
@@ -312,9 +320,4 @@ O workflow não usa segredos. Quando o build de release precisar de assinatura, 
 
 GPS em tempo real, notificações push, QR Code e pagamento ficam para etapas futuras.
 
-Próximos passos do Firebase:
-
-- Levar as operações do `LocalBackend` para **Cloud Functions**. Hoje as regras de negócio rodam no app e o Firestore só exige conta autenticada para gravar.
-- Restringir a leitura por perfil. Hoje, depois do login, qualquer conta lê o banco inteiro (inclusive os telefones dos outros usuários). O ideal é ligar o `uid` do Auth ao cadastro e filtrar por faculdade e viagem nas regras ou nas Functions.
-- Usar transações por confirmação (`{tripId}_{studentId}`). Hoje, gravações simultâneas de dois aparelhos no mesmo registro seguem a regra "a última vale".
-- Publicar num projeto Firebase real.
+As regras atuais já restringem leitura por perfil, comprovantes e mutações de confirmação/chamada. Confirmações usam IDs canônicos e incremento atômico no mesmo lote. Isso não equivale a resolver conflitos globais de agenda entre duas administrações, nem prova capacidade de produção. As limitações atuais e as evidências pendentes estão em [CHECKLIST.md](docs/CHECKLIST.md), [SEGURANCA.md](docs/SEGURANCA.md) e [EVIDENCIAS.md](docs/EVIDENCIAS.md).

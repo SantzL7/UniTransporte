@@ -7,6 +7,7 @@ import 'package:firebase_auth/firebase_auth.dart';
 
 import '../models.dart';
 import '../store.dart';
+import '../../core/retry.dart';
 
 /// O que a conta logada pode ler, segundo `accounts/{uid}`. As mesmas regras
 /// estão em firestore.rules: o app só pede ao servidor o que ele entrega.
@@ -65,6 +66,19 @@ class FirestoreStore extends LocalStore {
 
   final FirebaseFirestore _db;
   final FirebaseAuth _auth;
+  bool _markDemoFilesPending = false;
+
+  /// Checkpoint público contém só um booleano, sem dados pessoais. É salvo
+  /// no mesmo lote dos metadados para retomar um primeiro upload interrompido.
+  @override
+  void markDemoFilesPending() => _markDemoFilesPending = true;
+  Future<bool> hasPendingDemoFiles() async =>
+      (await _public.get()).data()?['demoFilesPending'] == true;
+  @override
+  Future<void> completeDemoFiles() async {
+    await _public.update({'demoFilesPending': false});
+    _markDemoFilesPending = false;
+  }
 
   /// Identifica as gravações deste aparelho, para não reaplicá-las.
   final String clientId;
@@ -128,6 +142,25 @@ class FirestoreStore extends LocalStore {
   StreamController<String>? _remote;
   final List<StreamSubscription<Object?>> _listeners = [];
   Timer? _emitTimer;
+  bool _reloadingScope = false;
+  final Map<String, SyncState> _querySync = {};
+  final StreamController<SyncState> _sync = StreamController.broadcast();
+
+  @override
+  SyncState get syncState => SyncState(
+    isFromCache: _querySync.values.any((value) => value.isFromCache),
+    hasPendingWrites: _querySync.values.any((value) => value.hasPendingWrites),
+  );
+  @override
+  Stream<SyncState> get syncChanges => _sync.stream;
+
+  void _metadata(String key, SnapshotMetadata metadata) {
+    _querySync[key] = SyncState(
+      isFromCache: metadata.isFromCache,
+      hasPendingWrites: metadata.hasPendingWrites,
+    );
+    _sync.add(syncState);
+  }
 
   /// Uma gravação mexe em várias coleções (confirmação e total da viagem,
   /// por exemplo) e cada coleção avisa separadamente. Junta os avisos que
@@ -143,7 +176,18 @@ class FirestoreStore extends LocalStore {
   }
 
   @override
-  Future<String?> load() async {
+  Future<String?> load() => RetryPolicy().read(
+    _load,
+    isTransient: (error) =>
+        error is FirebaseException &&
+        const {
+          'unavailable',
+          'deadline-exceeded',
+          'resource-exhausted',
+        }.contains(error.code),
+  );
+
+  Future<String?> _load() async {
     final user = _auth.currentUser;
     if (user == null || user.isAnonymous) return _loadPublic();
     final account = await _db.collection('accounts').doc(user.uid).get();
@@ -178,9 +222,21 @@ class FirestoreStore extends LocalStore {
         if (doc.id != scope.userId) _profiles[doc.id] = doc.data();
       }
     }
-    final meta = scope.isAdmin ? (await _meta.get()).data() : null;
+    final meta = (await _meta.get()).data();
+    final result = _assemble(meta?['version'] as int?);
+    if ((meta?['version'] as int? ?? 2) < AppData.schemaVersion) {
+      if (!scope.isAdmin) {
+        throw const AppException(
+          'A administração precisa atualizar o banco antes de continuar.',
+          code: 'migration-required',
+        );
+      }
+      // Só a administração pode trocar IDs legados pelas chaves canônicas.
+      // Registros de auditoria existentes nunca são alterados na migração.
+      await save(AppData.decode(result).encode());
+    }
     _attachListeners();
-    return _assemble(meta?['version'] as int?);
+    return AppData.decode(result).encode();
   }
 
   /// O que cada perfil lê, coleção por coleção. Coleções fora do plano não
@@ -330,6 +386,31 @@ class FirestoreStore extends LocalStore {
 
   @override
   Future<void> save(String value) async {
+    final knownBefore = {
+      for (final entry in _known.entries)
+        entry.key: Map<String, String>.of(entry.value),
+    };
+    final countersBefore = Map<String, int>.of(_knownCounters);
+    final publicBefore = _knownPublic;
+    try {
+      await _save(value);
+    } catch (_) {
+      // Uma gravação recusada não vira falsamente "já sincronizada". A
+      // próxima tentativa precisa reenviar os mesmos documentos e contadores.
+      for (final entry in knownBefore.entries) {
+        _known[entry.key]!
+          ..clear()
+          ..addAll(entry.value);
+      }
+      _knownCounters
+        ..clear()
+        ..addAll(countersBefore);
+      _knownPublic = publicBefore;
+      rethrow;
+    }
+  }
+
+  Future<void> _save(String value) async {
     final user = _auth.currentUser;
     if (user == null || user.isAnonymous) {
       throw StateError('Entre com uma conta antes de gravar.');
@@ -422,6 +503,17 @@ class FirestoreStore extends LocalStore {
         final previous = jsonDecode(known.remove(id)!) as Map<String, Object?>;
         final ref = _db.collection(name).doc(id);
         writes.add((batch) => batch.delete(ref));
+        if (name == 'users' && asAdmin) {
+          final uid = previous['authUid'] as String?;
+          if (uid != null) {
+            first.add(
+              (batch) => batch.delete(_db.collection('accounts').doc(uid)),
+            );
+          }
+          writes.add(
+            (batch) => batch.delete(_db.collection('publicProfiles').doc(id)),
+          );
+        }
         if (name == 'confirmations' &&
             !asAdmin &&
             previous['status'] == 'confirmed') {
@@ -471,10 +563,13 @@ class FirestoreStore extends LocalStore {
 
     if (asAdmin) {
       final catalog = _catalogFrom(json);
+      if (_markDemoFilesPending) catalog['demoFilesPending'] = true;
       final catalogCanonical = _canonical(catalog);
       if (catalogCanonical != _knownPublic) {
         _knownPublic = catalogCanonical;
-        writes.add((batch) => batch.set(_public, catalog));
+        writes.add(
+          (batch) => batch.set(_public, catalog, SetOptions(merge: true)),
+        );
       }
     }
     if (first.isEmpty && writes.isEmpty) return;
@@ -488,6 +583,12 @@ class FirestoreStore extends LocalStore {
       );
     }
     final all = [...first, ...writes];
+    if (all.length > 450) {
+      throw const AppException(
+        'A operação excede o limite de gravação atômica. Divida o período em partes menores.',
+        code: 'batch-too-large',
+      );
+    }
     // Limite do Firestore: 500 operações por lote. Uma confirmação e o
     // ajuste do total sempre caem no mesmo lote (são poucas por gravação).
     for (var start = 0; start < all.length; start += 450) {
@@ -573,7 +674,8 @@ class FirestoreStore extends LocalStore {
     for (final entry in _planFor(scope).entries) {
       final name = entry.key;
       _listeners.add(
-        entry.value.snapshots().listen((snapshot) {
+        entry.value.snapshots(includeMetadataChanges: true).listen((snapshot) {
+          _metadata(name, snapshot.metadata);
           var changed = false;
           for (final change in snapshot.docChanges) {
             final doc = change.doc;
@@ -620,10 +722,45 @@ class FirestoreStore extends LocalStore {
         }, onError: controller.addError),
       );
     }
+    _listeners.add(
+      _db
+          .collection('accounts')
+          .doc(scope.uid)
+          .snapshots(includeMetadataChanges: true)
+          .listen((snapshot) async {
+            _metadata('account', snapshot.metadata);
+            final account = snapshot.data();
+            if (snapshot.metadata.hasPendingWrites || _reloadingScope) return;
+            final next = account == null
+                ? null
+                : AccessScope.fromAccount(scope.uid, account);
+            if (next != null &&
+                next.userId == scope.userId &&
+                next.role == scope.role &&
+                next.status == scope.status &&
+                next.collegeId == scope.collegeId &&
+                next.driverId == scope.driverId) {
+              return;
+            }
+            _reloadingScope = true;
+            try {
+              final refreshed = await load();
+              final remote = _remote;
+              if (refreshed != null && remote != null && !remote.isClosed) {
+                remote.add(refreshed);
+              }
+            } catch (error, stack) {
+              _remote?.addError(error, stack);
+            } finally {
+              _reloadingScope = false;
+            }
+          }, onError: controller.addError),
+    );
   }
 
   void _detachListeners() {
     _emitTimer?.cancel();
+    _querySync.clear();
     for (final listener in _listeners) {
       unawaited(listener.cancel());
     }
